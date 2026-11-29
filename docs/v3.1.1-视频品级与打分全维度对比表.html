@@ -1,0 +1,849 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="scroll-smooth">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0">
+  <title>v3.1.1 视频品级与打分体系全维度对比表</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            brand: {
+              50: '#f0f9ff',
+              100: '#e0f2fe',
+              500: '#0284c7',
+              600: '#0369a1',
+              700: '#075985',
+            }
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    /* 优化移动端横向滚动条体验 */
+    .table-scroll {
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: thin;
+      scrollbar-color: #cbd5e1 transparent;
+    }
+    .table-scroll::-webkit-scrollbar {
+      height: 6px;
+    }
+    .table-scroll::-webkit-scrollbar-thumb {
+      background-color: #cbd5e1;
+      border-radius: 9999px;
+    }
+    .no-scrollbar::-webkit-scrollbar {
+      display: none;
+    }
+    .no-scrollbar {
+      -ms-overflow-style: none;
+      scrollbar-width: none;
+    }
+    pre code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+    }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-800 antialiased font-sans selection:bg-sky-100 selection:text-sky-900 min-h-screen">
+
+  <!-- 顶部粘性导航栏（支持移动端横向滑动标签） -->
+  <header class="sticky top-0 z-50 bg-white/95 backdrop-blur-md border-b border-slate-200">
+    <div class="max-w-6xl mx-auto px-3.5 sm:px-6">
+      <div class="h-14 sm:h-16 flex items-center justify-between border-b border-slate-100/80">
+        <div class="flex items-center space-x-2.5">
+          <span class="font-extrabold text-lg sm:text-xl tracking-tight text-slate-900">B站搜索净化器</span>
+          <span class="text-[11px] sm:text-xs font-semibold px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 border border-sky-200 whitespace-nowrap">品级与打分全维度对照</span>
+        </div>
+        <div class="text-[11px] sm:text-xs text-slate-500 font-mono bg-slate-100 px-2 py-0.5 rounded">v3.1.1</div>
+      </div>
+      <!-- 移动端横向滑动目录 -->
+      <nav class="flex items-center space-x-4 sm:space-x-6 text-xs sm:text-sm font-medium text-slate-600 overflow-x-auto py-2.5 no-scrollbar whitespace-nowrap">
+        <a href="#summary" class="hover:text-sky-600 active:text-sky-700 transition">总览与流程</a>
+        <a href="#tiers" class="hover:text-sky-600 active:text-sky-700 transition">12 维品级全表</a>
+        <a href="#tracks" class="hover:text-sky-600 active:text-sky-700 transition">赛道权重与公式</a>
+        <a href="#bonuses" class="hover:text-sky-600 active:text-sky-700 transition">明码词条加减</a>
+        <a href="#zones" class="hover:text-sky-600 active:text-sky-700 transition">分区与意图微调</a>
+      </nav>
+    </div>
+  </header>
+
+  <!-- 主体内容容器 -->
+  <main class="max-w-6xl mx-auto px-3.5 sm:px-6 py-6 sm:py-10 space-y-8 sm:space-y-12">
+
+    <!-- Hero 标题区块 -->
+    <section class="border-b border-slate-200 pb-6 sm:pb-8">
+      <div class="inline-flex items-center gap-1.5 sm:gap-2 px-2.5 py-1 rounded-full text-[11px] sm:text-xs font-medium bg-slate-100 text-slate-700 mb-3 sm:mb-4 border border-slate-200">
+        <span>版本：v3.1.1</span>
+        <span>•</span>
+        <span>基线提交：9aa86b5</span>
+      </div>
+      <h1 class="text-xl sm:text-3xl md:text-4xl font-extrabold text-slate-900 tracking-tight leading-snug sm:leading-tight">
+        视频品级分类与三层健康度打分：全维度参数对比表
+      </h1>
+      <p class="mt-2.5 sm:mt-3 text-slate-600 text-sm sm:text-base md:text-lg leading-relaxed">
+        完整拆解 <strong class="text-slate-900">12 维视频品级</strong>、<strong>7 套赛道权重</strong>、<strong>归一化与平滑公式</strong>、<strong>21 项明码词条加减</strong> 以及 <strong>分区/意图动态校准</strong> 的全部数值与判定边界。
+      </p>
+    </section>
+
+    <!-- 第一部分：总览与判定流程 -->
+    <section id="summary" class="bg-white rounded-2xl p-4 sm:p-6 md:p-8 shadow-sm border border-slate-200">
+      <div class="flex items-center gap-2 mb-4 sm:mb-5 pb-3 border-b border-slate-100">
+        <div class="w-2 sm:w-2.5 h-5 sm:h-6 bg-sky-600 rounded-full"></div>
+        <h2 class="text-lg sm:text-2xl font-bold text-slate-900 tracking-tight">一、三层评分结构与漏斗判定流程</h2>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5 sm:gap-6 text-sm sm:text-base mb-6">
+        <div class="bg-slate-50 rounded-xl p-4 sm:p-5 border border-slate-200/80 flex flex-col justify-between">
+          <div>
+            <div class="font-bold text-slate-900 flex items-center gap-2 mb-2">
+              <span class="w-5 h-5 sm:w-6 sm:h-6 rounded-lg bg-sky-100 text-sky-700 flex items-center justify-center text-xs font-mono font-bold">1</span>
+              总分计算公式与前置就绪校验
+            </div>
+            <p class="text-slate-600 text-xs sm:text-sm leading-relaxed mb-3">
+              当接口完整返回真实互动数据（<code class="px-1 py-0.5 rounded bg-slate-200 text-xs font-mono">stat.isPartial === false</code> 且 <code class="px-1 py-0.5 rounded bg-slate-200 text-xs font-mono">play &gt; 0</code>）时，按三层结构叠加并由品级区间截断：
+            </p>
+            <div class="bg-white p-3 rounded-lg border border-slate-200 text-xs text-slate-700 font-mono leading-relaxed">
+              score = clamp(base + floatScore + min(12, Σ bonus), min, max)
+            </div>
+          </div>
+          <p class="text-[11px] sm:text-xs text-slate-500 mt-3">注：仅含 DOM 粗略播放/弹幕的残缺卡片不强行评级，留白等待接口数据就绪。</p>
+        </div>
+
+        <div class="bg-slate-50 rounded-xl p-4 sm:p-5 border border-slate-200/80 flex flex-col justify-between">
+          <div>
+            <div class="font-bold text-slate-900 flex items-center gap-2 mb-2">
+              <span class="w-5 h-5 sm:w-6 sm:h-6 rounded-lg bg-sky-100 text-sky-700 flex items-center justify-center text-xs font-mono font-bold">2</span>
+              基础指标与归一化修正因子
+            </div>
+            <div class="bg-white p-3 rounded-lg border border-slate-200 text-xs text-slate-600 space-y-1.5">
+              <p><strong>时长加权 <code class="px-1 py-0.5 rounded bg-slate-100 font-mono">durFactor</code></strong>：<code class="px-1 py-0.5 rounded bg-slate-100 font-mono">clamp(sqrt(durationMinutes / 5), 0.4, 2.0)</code>（5 分钟为 1.0x 基准）</p>
+              <p><strong>高播稀释修正 <code class="px-1 py-0.5 rounded bg-slate-100 font-mono">playFactor</code></strong>：5 万以下 1.0x；5 万以上 <code class="px-1 py-0.5 rounded bg-slate-100 font-mono">min(1.6, 1.0 + 0.2 * log10(play / 50000))</code></p>
+              <p><strong>归一化赞/藏率</strong>：<code class="px-1 py-0.5 rounded bg-slate-100 font-mono">normRatio = ratio * durFactor * playFactor</code></p>
+            </div>
+          </div>
+          <p class="text-[11px] sm:text-xs text-slate-500 mt-3">注：50 万播 1.20x，500 万播 1.40x，5000 万播封顶 1.60x。</p>
+        </div>
+      </div>
+
+      <!-- Mermaid 漏斗判定流程图 -->
+      <div class="bg-slate-50 border border-slate-200 rounded-xl p-3 sm:p-5 flex justify-center overflow-x-auto table-scroll">
+        <div class="mermaid text-xs sm:text-sm min-w-[360px] max-w-4xl w-full">
+flowchart TD
+    S["接口互动数据就绪 (!isPartial 且 play &gt; 0)"] --> P1{"播放量 &lt; 3000 ?"}
+    P1 -- 是 --> P1A{"play &gt;= 1000 且纯度极高?"}
+    P1A -- 是 --> GEM1["💎 冷门宝藏 (60~88)"]
+    P1A -- 否 --> LOW["🌱 样本较少 (12~48)"]
+    P1 -- 否 --> W1{"触碰低转化避坑线?"}
+    W1 -- 是 --> WARN["⚠️ 谨慎观看 (0~20)"]
+    W1 -- 否 --> T0{"时长 &gt;= 90s 且双率绝对量达标?"}
+    T0 -- 是 --> HOF["🏆 殿堂神作 (68~98)"]
+    T0 -- 否 --> VS{"时长 &lt; 90s 且短片高爆?"}
+    VS -- 是 --> VIRAL["⚡ 爆款短片 (60~88)"]
+    VS -- 否 --> GEM2{"play &lt; 2万 且小样本高纯度?"}
+    GEM2 -- 是 --> GEM["💎 冷门宝藏 (60~88)"]
+    GEM2 -- 否 --> HC{"藏赞比与藏播比达标?"}
+    HC -- 是 --> HARD["💡 硬核干货 (60~88)"]
+    HC -- 否 --> HR{"赞播比极高?"}
+    HR -- 是 --> REP["⭐ 高口碑佳作 (60~88)"]
+    HR -- 否 --> BM{"赞藏双优均衡?"}
+    BM -- 是 --> BAL["🏅 综合标杆 (62~90)"]
+    BM -- 否 --> HOT{"弹幕密集 / 评论交锋?"}
+    HOT -- 双高 --> OP["💥 话题焦点 (50~82)"]
+    HOT -- 仅评高 --> HD["💬 激辩热议 (46~78)"]
+    HOT -- 仅弹幕高 --> DM["🔥 弹幕密集 (44~76)"]
+    HOT -- 均未达 --> ROU["🍀 稳健良作 (22~58)"]
+
+    classDef baseStyle fill:#f8fafc,stroke:#94a3b8,stroke-width:1.5px,color:#0f172a;
+    classDef targetStyle fill:#0284c7,stroke:#0369a1,stroke-width:2px,color:#ffffff;
+    classDef customStyle fill:#f0f9ff,stroke:#0284c7,stroke-width:1.5px,color:#0c4a6e;
+    classDef warnStyle fill:#fff1f2,stroke:#e11d48,stroke-width:1.5px,color:#881337;
+
+    class S baseStyle;
+    class HOF,BAL targetStyle;
+    class GEM1,GEM,HARD,REP,VIRAL,OP,HD,DM customStyle;
+    class WARN warnStyle;
+        </div>
+      </div>
+    </section>
+
+    <!-- 第二部分：12 维视频品级全维度横向对比表 -->
+    <section id="tiers" class="bg-white rounded-2xl p-4 sm:p-6 md:p-8 shadow-sm border border-slate-200">
+      <div class="flex items-center gap-2 mb-3 sm:mb-4 pb-3 border-b border-slate-100">
+        <div class="w-2 sm:w-2.5 h-5 sm:h-6 bg-sky-600 rounded-full"></div>
+        <h2 class="text-lg sm:text-2xl font-bold text-slate-900 tracking-tight">二、12 维视频品级全维度对比表</h2>
+      </div>
+      <p class="text-xs sm:text-sm text-slate-600 mb-3">
+        按 <code class="px-1 py-0.5 rounded bg-slate-100 font-mono">getQualityQuadrant()</code> 的实际判定顺序与 <code class="px-1 py-0.5 rounded bg-slate-100 font-mono">SCORE_TIER_BANDS</code> 配置逐项对照；其中 <code class="px-1 py-0.5 rounded bg-slate-100 font-mono">赞播比*权重</code> / <code class="px-1 py-0.5 rounded bg-slate-100 font-mono">藏播比*权重</code> 指代经 <code class="px-1 py-0.5 rounded bg-slate-100 font-mono">durFactor * playFactor</code> 归一化后的比率。
+      </p>
+
+      <div class="text-[11px] text-slate-400 mb-2 flex items-center gap-1 sm:hidden">
+        <span>👉</span><span>表格较宽，左右滑动可查看全部 10 个对比维度</span>
+      </div>
+
+      <div class="overflow-x-auto border border-slate-200 rounded-xl table-scroll">
+        <table class="min-w-[1160px] w-full text-left border-collapse text-xs sm:text-sm">
+          <thead>
+            <tr class="border-b border-slate-200 bg-slate-50 text-slate-700">
+              <th class="py-3 px-3.5 font-semibold whitespace-nowrap min-w-[140px] bg-slate-100/70">品级标签 &amp; Key</th>
+              <th class="py-3 px-3 font-semibold whitespace-nowrap min-w-[72px]">漏斗序</th>
+              <th class="py-3 px-3 font-semibold min-w-[260px]">核心判定门槛（时长 / 播放 / 转化率 / 绝对量）</th>
+              <th class="py-3 px-3 font-semibold whitespace-nowrap min-w-[80px]">底分 base</th>
+              <th class="py-3 px-3 font-semibold whitespace-nowrap min-w-[85px]">浮动 floatMax</th>
+              <th class="py-3 px-3 font-semibold whitespace-nowrap min-w-[95px]">分数区间</th>
+              <th class="py-3 px-3 font-semibold whitespace-nowrap min-w-[110px]">拉伸 [Floor, Ceil]</th>
+              <th class="py-3 px-3 font-semibold whitespace-nowrap min-w-[150px]">赛道权重（赞/藏/弹/评）</th>
+              <th class="py-3 px-3 font-semibold whitespace-nowrap min-w-[90px]">仅精选模式</th>
+              <th class="py-3 px-3 font-semibold whitespace-nowrap min-w-[90px]">词条加减</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-100 text-slate-600">
+            <!-- 1. 殿堂神作 -->
+            <tr class="hover:bg-sky-50/30">
+              <td class="py-3 px-3.5 font-semibold text-slate-900 whitespace-nowrap bg-slate-50/40">
+                <div>🏆 殿堂神作</div>
+                <div class="text-[11px] font-mono text-slate-400">q-hall-of-fame</div>
+              </td>
+              <td class="py-3 px-3 font-mono text-sky-700 font-semibold">第 3 关</td>
+              <td class="py-3 px-3 text-xs leading-relaxed">
+                时长 ≥ 90秒；播放 ≥ 2万；<code class="px-1 py-0.5 rounded bg-slate-100 font-mono">normLike ≥ 7%</code>；<code class="px-1 py-0.5 rounded bg-slate-100 font-mono">normFav ≥ 3.5%</code>；赞 ≥ 1500 且藏 ≥ 800
+              </td>
+              <td class="py-3 px-3 font-mono font-semibold text-slate-900">68</td>
+              <td class="py-3 px-3 font-mono">22</td>
+              <td class="py-3 px-3 font-mono font-bold text-sky-700">68 ～ 98</td>
+              <td class="py-3 px-3 font-mono">0.50 ～ 0.96</td>
+              <td class="py-3 px-3 text-xs">默认 / 干货区赞45%·藏50%·弹5%</td>
+              <td class="py-3 px-3 text-emerald-700 font-medium">✅ 展示</td>
+              <td class="py-3 px-3 text-emerald-700 font-medium">✅ 参与</td>
+            </tr>
+            <!-- 2. 综合标杆 -->
+            <tr class="hover:bg-sky-50/30">
+              <td class="py-3 px-3.5 font-semibold text-slate-900 whitespace-nowrap bg-slate-50/40">
+                <div>🏅 综合标杆</div>
+                <div class="text-[11px] font-mono text-slate-400">q-balanced-masterpiece</div>
+              </td>
+              <td class="py-3 px-3 font-mono text-sky-700 font-semibold">第 8 关</td>
+              <td class="py-3 px-3 text-xs leading-relaxed">
+                播放 ≥ 1万；<code class="px-1 py-0.5 rounded bg-slate-100 font-mono">normLike ≥ 4.5%</code>；<code class="px-1 py-0.5 rounded bg-slate-100 font-mono">normFav ≥ 2.2%</code>；赞 ≥ 600 且藏 ≥ 300
+              </td>
+              <td class="py-3 px-3 font-mono font-semibold text-slate-900">62</td>
+              <td class="py-3 px-3 font-mono">22</td>
+              <td class="py-3 px-3 font-mono font-bold text-sky-700">62 ～ 90</td>
+              <td class="py-3 px-3 font-mono">0.36 ～ 0.90</td>
+              <td class="py-3 px-3 text-xs">默认 / 干货区赞45%·藏50%·弹5%</td>
+              <td class="py-3 px-3 text-emerald-700 font-medium">✅ 展示</td>
+              <td class="py-3 px-3 text-emerald-700 font-medium">✅ 参与</td>
+            </tr>
+            <!-- 3. 硬核干货 -->
+            <tr class="hover:bg-sky-50/30">
+              <td class="py-3 px-3.5 font-semibold text-slate-900 whitespace-nowrap bg-slate-50/40">
+                <div>💡 硬核干货</div>
+                <div class="text-[11px] font-mono text-slate-400">q-hardcore</div>
+              </td>
+              <td class="py-3 px-3 font-mono text-sky-700 font-semibold">第 6 关</td>
+              <td class="py-3 px-3 text-xs leading-relaxed">
+                时长 ≥ 90秒；藏赞比 ≥ 40% 且（播≥5000·<code class="px-1 py-0.5 rounded bg-slate-100 font-mono">normFav≥4%</code>·藏≥250 或 藏≥2000·<code class="px-1 py-0.5 rounded bg-slate-100 font-mono">normFav≥2.5%</code>）；或 播≥3000·藏≥120·藏赞比≥75%·<code class="px-1 py-0.5 rounded bg-slate-100 font-mono">normFav≥2.5%</code>（受分区±15%微调）
+              </td>
+              <td class="py-3 px-3 font-mono font-semibold text-slate-900">60</td>
+              <td class="py-3 px-3 font-mono">22</td>
+              <td class="py-3 px-3 font-mono font-bold text-sky-700">60 ～ 88</td>
+              <td class="py-3 px-3 font-mono">0.32 ～ 0.88</td>
+              <td class="py-3 px-3 text-xs font-medium text-sky-700">赞 35% · 藏 55% · 弹幕 10%</td>
+              <td class="py-3 px-3 text-emerald-700 font-medium">✅ 展示</td>
+              <td class="py-3 px-3 text-emerald-700 font-medium">✅ 参与</td>
+            </tr>
+            <!-- 4. 高口碑佳作 -->
+            <tr class="hover:bg-sky-50/30">
+              <td class="py-3 px-3.5 font-semibold text-slate-900 whitespace-nowrap bg-slate-50/40">
+                <div>⭐ 高口碑佳作</div>
+                <div class="text-[11px] font-mono text-slate-400">q-high-reputation</div>
+              </td>
+              <td class="py-3 px-3 font-mono text-sky-700 font-semibold">第 7 关</td>
+              <td class="py-3 px-3 text-xs leading-relaxed">
+                （播放 ≥ 5000 且 <code class="px-1 py-0.5 rounded bg-slate-100 font-mono">normLike ≥ 7%</code> 且 赞 ≥ 400）或（赞 ≥ 5000 且 <code class="px-1 py-0.5 rounded bg-slate-100 font-mono">normLike ≥ 4.5%</code>）
+              </td>
+              <td class="py-3 px-3 font-mono font-semibold text-slate-900">60</td>
+              <td class="py-3 px-3 font-mono">22</td>
+              <td class="py-3 px-3 font-mono font-bold text-sky-700">60 ～ 88</td>
+              <td class="py-3 px-3 font-mono">0.32 ～ 0.88</td>
+              <td class="py-3 px-3 text-xs">默认 / 干货区赞45%·藏50%·弹5%</td>
+              <td class="py-3 px-3 text-emerald-700 font-medium">✅ 展示</td>
+              <td class="py-3 px-3 text-emerald-700 font-medium">✅ 参与</td>
+            </tr>
+            <!-- 5. 冷门宝藏 -->
+            <tr class="hover:bg-sky-50/30">
+              <td class="py-3 px-3.5 font-semibold text-slate-900 whitespace-nowrap bg-slate-50/40">
+                <div>💎 冷门宝藏</div>
+                <div class="text-[11px] font-mono text-slate-400">q-hidden-gem</div>
+              </td>
+              <td class="py-3 px-3 font-mono text-sky-700 font-semibold">第 1 / 5 关</td>
+              <td class="py-3 px-3 text-xs leading-relaxed">
+                （1000 ≤ 播 &lt; 3000 且 (赞 ≥ 150 或 藏 ≥ 80)）或（3000 ≤ 播 &lt; 2万 且 赞 ≥ 200 且 藏 ≥ 80），且 <code class="px-1 py-0.5 rounded bg-slate-100 font-mono">normLike ≥ 8%</code> 或 <code class="px-1 py-0.5 rounded bg-slate-100 font-mono">normFav ≥ 4.5%</code>
+              </td>
+              <td class="py-3 px-3 font-mono font-semibold text-slate-900">60</td>
+              <td class="py-3 px-3 font-mono">22</td>
+              <td class="py-3 px-3 font-mono font-bold text-sky-700">60 ～ 88</td>
+              <td class="py-3 px-3 font-mono">0.32 ～ 0.88</td>
+              <td class="py-3 px-3 text-xs">默认 / 干货区赞45%·藏50%·弹5%</td>
+              <td class="py-3 px-3 text-emerald-700 font-medium">✅ 展示</td>
+              <td class="py-3 px-3 text-emerald-700 font-medium">✅ 参与</td>
+            </tr>
+            <!-- 6. 爆款短片 -->
+            <tr class="hover:bg-sky-50/30">
+              <td class="py-3 px-3.5 font-semibold text-slate-900 whitespace-nowrap bg-slate-50/40">
+                <div>⚡ 爆款短片</div>
+                <div class="text-[11px] font-mono text-slate-400">q-viral-short</div>
+              </td>
+              <td class="py-3 px-3 font-mono text-sky-700 font-semibold">第 4 关</td>
+              <td class="py-3 px-3 text-xs leading-relaxed">
+                0 &lt; 时长 &lt; 90秒；且（播≥2万·赞≥1500·(赞播≥6% 或 藏播≥3%)）或（播≥1万·赞≥1000·赞播≥8%）或（赞≥3万·(赞播≥3% 或 藏播≥1.5%)）
+              </td>
+              <td class="py-3 px-3 font-mono font-semibold text-slate-900">60</td>
+              <td class="py-3 px-3 font-mono">22</td>
+              <td class="py-3 px-3 font-mono font-bold text-sky-700">60 ～ 88</td>
+              <td class="py-3 px-3 font-mono">0.32 ～ 0.88</td>
+              <td class="py-3 px-3 text-xs font-medium text-sky-700">赞 55% · 藏 25% · 弹幕 20%（无时长惩罚）</td>
+              <td class="py-3 px-3 text-emerald-700 font-medium">✅ 展示</td>
+              <td class="py-3 px-3 text-emerald-700 font-medium">✅ 参与</td>
+            </tr>
+            <!-- 7. 话题焦点 -->
+            <tr class="hover:bg-sky-50/30">
+              <td class="py-3 px-3.5 font-semibold text-slate-900 whitespace-nowrap bg-slate-50/40">
+                <div>💥 话题焦点</div>
+                <div class="text-[11px] font-mono text-slate-400">q-opinion-storm</div>
+              </td>
+              <td class="py-3 px-3 font-mono text-sky-700 font-semibold">第 9 关</td>
+              <td class="py-3 px-3 text-xs leading-relaxed">
+                同时满足「🔥 弹幕密集」与「💬 激辩热议」条件
+              </td>
+              <td class="py-3 px-3 font-mono font-semibold text-slate-900">50</td>
+              <td class="py-3 px-3 font-mono">28</td>
+              <td class="py-3 px-3 font-mono font-bold text-slate-800">50 ～ 82</td>
+              <td class="py-3 px-3 font-mono">0.30 ～ 0.88</td>
+              <td class="py-3 px-3 text-xs font-medium text-sky-700">赞 30% · 藏 15% · 弹幕 30% · 评 25%</td>
+              <td class="py-3 px-3 text-emerald-700 font-medium">✅ 展示</td>
+              <td class="py-3 px-3 text-emerald-700 font-medium">✅ 参与</td>
+            </tr>
+            <!-- 8. 激辩热议 -->
+            <tr class="hover:bg-sky-50/30">
+              <td class="py-3 px-3.5 font-semibold text-slate-900 whitespace-nowrap bg-slate-50/40">
+                <div>💬 激辩热议</div>
+                <div class="text-[11px] font-mono text-slate-400">q-heated-debate</div>
+              </td>
+              <td class="py-3 px-3 font-mono text-sky-700 font-semibold">第 10 关</td>
+              <td class="py-3 px-3 text-xs leading-relaxed">
+                评赞比 ≥ 10%（干货/教程向 ≥ 18%），且（评 ≥ 300 且 评播比 ≥ 0.35%）或（评 ≥ 1500 且 评播比 ≥ 0.2%）
+              </td>
+              <td class="py-3 px-3 font-mono font-semibold text-slate-900">46</td>
+              <td class="py-3 px-3 font-mono">28</td>
+              <td class="py-3 px-3 font-mono font-bold text-slate-800">46 ～ 78</td>
+              <td class="py-3 px-3 font-mono">0.25 ～ 0.82</td>
+              <td class="py-3 px-3 text-xs font-medium text-sky-700">赞 30% · 藏 15% · 评 55%</td>
+              <td class="py-3 px-3 text-emerald-700 font-medium">✅ 展示</td>
+              <td class="py-3 px-3 text-emerald-700 font-medium">✅ 参与</td>
+            </tr>
+            <!-- 9. 弹幕密集 -->
+            <tr class="hover:bg-sky-50/30">
+              <td class="py-3 px-3.5 font-semibold text-slate-900 whitespace-nowrap bg-slate-50/40">
+                <div>🔥 弹幕密集</div>
+                <div class="text-[11px] font-mono text-slate-400">q-danmaku-carnival</div>
+              </td>
+              <td class="py-3 px-3 font-mono text-sky-700 font-semibold">第 11 关</td>
+              <td class="py-3 px-3 text-xs leading-relaxed">
+                （弹幕密度 ≥ 15条/分 且 弹幕 ≥ 300）或（弹幕 ≥ 3000 且 密度 ≥ 8条/分），娱乐分区密度门槛上调 15%
+              </td>
+              <td class="py-3 px-3 font-mono font-semibold text-slate-900">44</td>
+              <td class="py-3 px-3 font-mono">28</td>
+              <td class="py-3 px-3 font-mono font-bold text-slate-800">44 ～ 76</td>
+              <td class="py-3 px-3 font-mono">0.25 ～ 0.82</td>
+              <td class="py-3 px-3 text-xs font-medium text-sky-700">赞 30% · 藏 15% · 弹幕 55%</td>
+              <td class="py-3 px-3 text-emerald-700 font-medium">✅ 展示</td>
+              <td class="py-3 px-3 text-emerald-700 font-medium">✅ 参与</td>
+            </tr>
+            <!-- 10. 稳健良作 -->
+            <tr class="hover:bg-sky-50/30">
+              <td class="py-3 px-3.5 font-semibold text-slate-900 whitespace-nowrap bg-slate-50/40">
+                <div>🍀 稳健良作</div>
+                <div class="text-[11px] font-mono text-slate-400">q-routine</div>
+              </td>
+              <td class="py-3 px-3 font-mono text-slate-500">第 12 关（兜底）</td>
+              <td class="py-3 px-3 text-xs leading-relaxed">
+                播放 ≥ 3000，未触碰避坑线且未命中上述高阶/热议象限，各项数据平稳均衡
+              </td>
+              <td class="py-3 px-3 font-mono font-semibold text-slate-900">22</td>
+              <td class="py-3 px-3 font-mono">34</td>
+              <td class="py-3 px-3 font-mono font-bold text-slate-700">22 ～ 58</td>
+              <td class="py-3 px-3 font-mono">0.10 ～ 0.52</td>
+              <td class="py-3 px-3 text-xs">默认 / 干货区赞45%·藏50%·弹5%</td>
+              <td class="py-3 px-3 text-amber-600 font-medium">⚠️ 留白隐藏</td>
+              <td class="py-3 px-3 text-emerald-700 font-medium">✅ 参与</td>
+            </tr>
+            <!-- 11. 样本较少 -->
+            <tr class="hover:bg-sky-50/30">
+              <td class="py-3 px-3.5 font-semibold text-slate-900 whitespace-nowrap bg-slate-50/40">
+                <div>🌱 样本较少</div>
+                <div class="text-[11px] font-mono text-slate-400">q-low-sample</div>
+              </td>
+              <td class="py-3 px-3 font-mono text-slate-500">第 1 关</td>
+              <td class="py-3 px-3 text-xs leading-relaxed">
+                播放量 &lt; 3000，且未触发「💎 冷门宝藏」破格条件
+              </td>
+              <td class="py-3 px-3 font-mono font-semibold text-slate-900">20</td>
+              <td class="py-3 px-3 font-mono">24</td>
+              <td class="py-3 px-3 font-mono font-bold text-slate-700">12 ～ 48</td>
+              <td class="py-3 px-3 font-mono">0.05 ～ 0.65</td>
+              <td class="py-3 px-3 text-xs">默认 / 干货区赞45%·藏50%·弹5%</td>
+              <td class="py-3 px-3 text-amber-600 font-medium">⚠️ 留白隐藏</td>
+              <td class="py-3 px-3 text-rose-600 font-medium">❌ 跳过</td>
+            </tr>
+            <!-- 12. 谨慎观看 -->
+            <tr class="bg-rose-50/20 hover:bg-rose-50/40">
+              <td class="py-3 px-3.5 font-semibold text-rose-900 whitespace-nowrap bg-rose-50/40">
+                <div>⚠️ 谨慎观看</div>
+                <div class="text-[11px] font-mono text-rose-500">q-warning</div>
+              </td>
+              <td class="py-3 px-3 font-mono text-rose-600 font-semibold">第 2 关</td>
+              <td class="py-3 px-3 text-xs leading-relaxed">
+                播放 ≥ 3000 且 赞 &gt; 0，且（≤15分钟：赞播 &lt; 1.2% 且 藏播 &lt; 0.5%；&gt;15分钟：赞播 &lt; 0.5% 且 藏播 &lt; 0.2%）
+              </td>
+              <td class="py-3 px-3 font-mono font-semibold text-rose-900">4</td>
+              <td class="py-3 px-3 font-mono">16</td>
+              <td class="py-3 px-3 font-mono font-bold text-rose-600">0 ～ 20</td>
+              <td class="py-3 px-3 font-mono">0.00 ～ 0.35</td>
+              <td class="py-3 px-3 text-xs font-medium text-rose-700">赞 60% · 藏 40%（无时长/播放加权）</td>
+              <td class="py-3 px-3 text-emerald-700 font-medium">✅ 展示</td>
+              <td class="py-3 px-3 text-rose-600 font-medium">❌ 跳过</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 第三部分：分赛道权重与平滑/饱和公式 -->
+    <section id="tracks" class="bg-white rounded-2xl p-4 sm:p-6 md:p-8 shadow-sm border border-slate-200">
+      <div class="flex items-center gap-2 mb-4 sm:mb-5 pb-3 border-b border-slate-100">
+        <div class="w-2 sm:w-2.5 h-5 sm:h-6 bg-sky-600 rounded-full"></div>
+        <h2 class="text-lg sm:text-2xl font-bold text-slate-900 tracking-tight">三、分赛道权重表与浮动分计算流水线</h2>
+      </div>
+
+      <div class="bg-sky-50/60 rounded-xl p-3.5 sm:p-4 border border-sky-100 mb-6 space-y-2 text-xs sm:text-sm text-slate-700">
+        <div class="font-bold text-sky-950 mb-1">浮动分（floatScore）4 步计算流水线</div>
+        <div class="flex items-start gap-2">
+          <span class="inline-flex items-center justify-center w-5 h-5 rounded-full bg-sky-200 text-sky-800 text-[11px] font-bold shrink-0 mt-0.5">1</span>
+          <div><strong>贝叶斯先验平滑</strong>：<code class="px-1 py-0.5 rounded bg-white border border-sky-200 font-mono text-xs">smoothLikeRatio = ((like + 40) / (play + 2000)) * effectiveDur * effectivePlay</code>；<code class="px-1 py-0.5 rounded bg-white border border-sky-200 font-mono text-xs">smoothFavRatio = ((favorites + 20) / (play + 2000)) * effectiveDur * effectivePlay</code>，防止低样本下比率虚高。</div>
+        </div>
+        <div class="flex items-start gap-2">
+          <span class="inline-flex items-center justify-center w-5 h-5 rounded-full bg-sky-200 text-sky-800 text-[11px] font-bold shrink-0 mt-0.5">2</span>
+          <div><strong>指数饱和映射 <code class="px-1 py-0.5 rounded bg-white border border-sky-200 font-mono text-xs">100 * (1 - exp(-x / k))</code></strong>：赞播比饱和常数 <code class="px-1 py-0.5 rounded bg-white border border-sky-200 font-mono text-xs">k=0.06</code>；藏播比 <code class="px-1 py-0.5 rounded bg-white border border-sky-200 font-mono text-xs">k=0.035</code>；弹幕密度 <code class="px-1 py-0.5 rounded bg-white border border-sky-200 font-mono text-xs">k=18</code>；评播比 <code class="px-1 py-0.5 rounded bg-white border border-sky-200 font-mono text-xs">k=0.006</code>。</div>
+        </div>
+        <div class="flex items-start gap-2">
+          <span class="inline-flex items-center justify-center w-5 h-5 rounded-full bg-sky-200 text-sky-800 text-[11px] font-bold shrink-0 mt-0.5">3</span>
+          <div><strong>赛道加权融合</strong>：<code class="px-1 py-0.5 rounded bg-white border border-sky-200 font-mono text-xs">perfRatio = (likeScore*like + favScore*fav + dmScore*dm + reviewScore*review) / 100</code>，裁剪至 <code class="px-1 py-0.5 rounded bg-white border border-sky-200 font-mono text-xs">[0, 1]</code>。</div>
+        </div>
+        <div class="flex items-start gap-2">
+          <span class="inline-flex items-center justify-center w-5 h-5 rounded-full bg-sky-200 text-sky-800 text-[11px] font-bold shrink-0 mt-0.5">4</span>
+          <div><strong>区间拉伸与非线性曲线</strong>：按 <code class="px-1 py-0.5 rounded bg-white border border-sky-200 font-mono text-xs">(perfRatio - perfFloor) / (perfCeil - perfFloor)</code> 归一化后，<code class="px-1 py-0.5 rounded bg-white border border-sky-200 font-mono text-xs">base &gt;= 50</code> 取 <code class="px-1 py-0.5 rounded bg-white border border-sky-200 font-mono text-xs">1.15</code> 次幂（高分区分更严），其余取 <code class="px-1 py-0.5 rounded bg-white border border-sky-200 font-mono text-xs">0.90</code> 次幂，再乘以 <code class="px-1 py-0.5 rounded bg-white border border-sky-200 font-mono text-xs">floatMax</code> 四舍五入。</div>
+        </div>
+      </div>
+
+      <div class="text-[11px] text-slate-400 mb-2 flex items-center gap-1 sm:hidden">
+        <span>👉</span><span>左右滑动查看完整 7 套赛道权重对比</span>
+      </div>
+
+      <div class="overflow-x-auto border border-slate-200 rounded-xl table-scroll">
+        <table class="min-w-[820px] w-full text-left border-collapse text-xs sm:text-sm">
+          <thead>
+            <tr class="border-b border-slate-200 bg-slate-50 text-slate-700">
+              <th class="py-3 px-3.5 font-semibold whitespace-nowrap bg-slate-100/70">赛道配置</th>
+              <th class="py-3 px-3 font-semibold whitespace-nowrap">赞权重</th>
+              <th class="py-3 px-3 font-semibold whitespace-nowrap">藏权重</th>
+              <th class="py-3 px-3 font-semibold whitespace-nowrap">弹幕权重</th>
+              <th class="py-3 px-3 font-semibold whitespace-nowrap">评论权重</th>
+              <th class="py-3 px-3 font-semibold whitespace-nowrap">时长因子 <code class="font-mono text-xs">effectiveDur</code></th>
+              <th class="py-3 px-3 font-semibold whitespace-nowrap">播放因子 <code class="font-mono text-xs">effectivePlay</code></th>
+              <th class="py-3 px-3 font-semibold whitespace-nowrap">词条加减</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-100 text-slate-600">
+            <tr>
+              <td class="py-2.5 px-3.5 font-semibold text-slate-900 whitespace-nowrap bg-slate-50/40">默认赛道（非干货区）</td>
+              <td class="py-2.5 px-3 font-mono">50%</td>
+              <td class="py-2.5 px-3 font-mono">35%</td>
+              <td class="py-2.5 px-3 font-mono">15%</td>
+              <td class="py-2.5 px-3 font-mono text-slate-400">0%</td>
+              <td class="py-2.5 px-3 font-mono">durFactor</td>
+              <td class="py-2.5 px-3 font-mono">playFactor</td>
+              <td class="py-2.5 px-3 text-emerald-700">✅（样本较少除外）</td>
+            </tr>
+            <tr class="bg-sky-50/30">
+              <td class="py-2.5 px-3.5 font-semibold text-sky-900 whitespace-nowrap bg-sky-50/50">默认赛道（干货区自适应）</td>
+              <td class="py-2.5 px-3 font-mono">45%</td>
+              <td class="py-2.5 px-3 font-mono font-bold text-sky-700">50%</td>
+              <td class="py-2.5 px-3 font-mono">5%</td>
+              <td class="py-2.5 px-3 font-mono text-slate-400">0%</td>
+              <td class="py-2.5 px-3 font-mono">durFactor</td>
+              <td class="py-2.5 px-3 font-mono">playFactor</td>
+              <td class="py-2.5 px-3 text-emerald-700">✅（+1 干货分区）</td>
+            </tr>
+            <tr>
+              <td class="py-2.5 px-3.5 font-semibold text-slate-900 whitespace-nowrap bg-slate-50/40">💡 硬核干货（q-hardcore）</td>
+              <td class="py-2.5 px-3 font-mono">35%</td>
+              <td class="py-2.5 px-3 font-mono font-bold text-sky-700">55%</td>
+              <td class="py-2.5 px-3 font-mono">10%</td>
+              <td class="py-2.5 px-3 font-mono text-slate-400">0%</td>
+              <td class="py-2.5 px-3 font-mono">durFactor</td>
+              <td class="py-2.5 px-3 font-mono">playFactor</td>
+              <td class="py-2.5 px-3 text-emerald-700">✅</td>
+            </tr>
+            <tr>
+              <td class="py-2.5 px-3.5 font-semibold text-slate-900 whitespace-nowrap bg-slate-50/40">⚡ 爆款短片（q-viral-short）</td>
+              <td class="py-2.5 px-3 font-mono font-bold text-sky-700">55%</td>
+              <td class="py-2.5 px-3 font-mono">25%</td>
+              <td class="py-2.5 px-3 font-mono">20%</td>
+              <td class="py-2.5 px-3 font-mono text-slate-400">0%</td>
+              <td class="py-2.5 px-3 font-mono text-amber-600">固定 1.0（无惩罚）</td>
+              <td class="py-2.5 px-3 font-mono">playFactor</td>
+              <td class="py-2.5 px-3 text-emerald-700">✅</td>
+            </tr>
+            <tr>
+              <td class="py-2.5 px-3.5 font-semibold text-slate-900 whitespace-nowrap bg-slate-50/40">🔥 弹幕密集（q-danmaku-carnival）</td>
+              <td class="py-2.5 px-3 font-mono">30%</td>
+              <td class="py-2.5 px-3 font-mono">15%</td>
+              <td class="py-2.5 px-3 font-mono font-bold text-sky-700">55%</td>
+              <td class="py-2.5 px-3 font-mono text-slate-400">0%</td>
+              <td class="py-2.5 px-3 font-mono">durFactor</td>
+              <td class="py-2.5 px-3 font-mono">playFactor</td>
+              <td class="py-2.5 px-3 text-emerald-700">✅</td>
+            </tr>
+            <tr>
+              <td class="py-2.5 px-3.5 font-semibold text-slate-900 whitespace-nowrap bg-slate-50/40">💬 激辩热议（q-heated-debate）</td>
+              <td class="py-2.5 px-3 font-mono">30%</td>
+              <td class="py-2.5 px-3 font-mono">15%</td>
+              <td class="py-2.5 px-3 font-mono text-slate-400">0%</td>
+              <td class="py-2.5 px-3 font-mono font-bold text-sky-700">55%</td>
+              <td class="py-2.5 px-3 font-mono">durFactor</td>
+              <td class="py-2.5 px-3 font-mono">playFactor</td>
+              <td class="py-2.5 px-3 text-emerald-700">✅</td>
+            </tr>
+            <tr>
+              <td class="py-2.5 px-3.5 font-semibold text-slate-900 whitespace-nowrap bg-slate-50/40">💥 话题焦点（q-opinion-storm）</td>
+              <td class="py-2.5 px-3 font-mono">30%</td>
+              <td class="py-2.5 px-3 font-mono">15%</td>
+              <td class="py-2.5 px-3 font-mono font-bold text-sky-700">30%</td>
+              <td class="py-2.5 px-3 font-mono font-bold text-sky-700">25%</td>
+              <td class="py-2.5 px-3 font-mono">durFactor</td>
+              <td class="py-2.5 px-3 font-mono">playFactor</td>
+              <td class="py-2.5 px-3 text-emerald-700">✅</td>
+            </tr>
+            <tr>
+              <td class="py-2.5 px-3.5 font-semibold text-rose-800 whitespace-nowrap bg-rose-50/40">⚠️ 谨慎观看（q-warning）</td>
+              <td class="py-2.5 px-3 font-mono">60%</td>
+              <td class="py-2.5 px-3 font-mono">40%</td>
+              <td class="py-2.5 px-3 font-mono text-slate-400">0%</td>
+              <td class="py-2.5 px-3 font-mono text-slate-400">0%</td>
+              <td class="py-2.5 px-3 font-mono text-slate-500">固定 1.0</td>
+              <td class="py-2.5 px-3 font-mono text-slate-500">固定 1.0</td>
+              <td class="py-2.5 px-3 text-rose-600">❌ 不参与</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 第四部分：21 项明码词条加减对比表 -->
+    <section id="bonuses" class="bg-white rounded-2xl p-4 sm:p-6 md:p-8 shadow-sm border border-slate-200">
+      <div class="flex items-center gap-2 mb-3 sm:mb-4 pb-3 border-b border-slate-100">
+        <div class="w-2 sm:w-2.5 h-5 sm:h-6 bg-sky-600 rounded-full"></div>
+        <h2 class="text-lg sm:text-2xl font-bold text-slate-900 tracking-tight">四、明码词条加减全维度对比表（21 项，+12 封顶）</h2>
+      </div>
+      <p class="text-xs sm:text-sm text-slate-600 mb-3">
+        仅对非 <code class="px-1 py-0.5 rounded bg-slate-100 font-mono">q-warning</code> 且非 <code class="px-1 py-0.5 rounded bg-slate-100 font-mono">q-low-sample</code> 的视频生效；所有命中的词条合计后取 <code class="px-1 py-0.5 rounded bg-slate-100 font-mono">Math.min(12, rawBonusTotal)</code>。
+      </p>
+
+      <div class="text-[11px] text-slate-400 mb-2 flex items-center gap-1 sm:hidden">
+        <span>👉</span><span>左右滑动查看完整词条触发条件与互斥规则</span>
+      </div>
+
+      <div class="overflow-x-auto border border-slate-200 rounded-xl table-scroll">
+        <table class="min-w-[820px] w-full text-left border-collapse text-xs sm:text-sm">
+          <thead>
+            <tr class="border-b border-slate-200 bg-slate-50 text-slate-700">
+              <th class="py-3 px-3.5 font-semibold whitespace-nowrap bg-slate-100/70">词条标签</th>
+              <th class="py-3 px-3 font-semibold whitespace-nowrap">分值 delta</th>
+              <th class="py-3 px-3 font-semibold whitespace-nowrap">归属维度</th>
+              <th class="py-3 px-3 font-semibold min-w-[320px]">触发条件与数值门槛</th>
+              <th class="py-3 px-3 font-semibold min-w-[170px]">互斥 / 适用限制</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-100 text-slate-600">
+            <tr>
+              <td class="py-2.5 px-3.5 font-semibold text-slate-900 whitespace-nowrap bg-slate-50/40">🔥 三连拉满</td>
+              <td class="py-2.5 px-3 font-mono font-bold text-emerald-700">+3</td>
+              <td class="py-2.5 px-3">互动密度</td>
+              <td class="py-2.5 px-3 text-xs"><code class="font-mono">likeRatio ≥ 10%</code> 且 <code class="font-mono">favRatio ≥ 5%</code></td>
+              <td class="py-2.5 px-3 text-xs">可与以下口碑词条叠加</td>
+            </tr>
+            <tr>
+              <td class="py-2.5 px-3.5 font-semibold text-slate-900 whitespace-nowrap bg-slate-50/40">🌟 极致口碑</td>
+              <td class="py-2.5 px-3 font-mono font-bold text-emerald-700">+3</td>
+              <td class="py-2.5 px-3">互动密度</td>
+              <td class="py-2.5 px-3 text-xs"><code class="font-mono">likeRatio ≥ 15%</code> 且 <code class="font-mono">like ≥ 1000</code></td>
+              <td class="py-2.5 px-3 text-xs">无互斥</td>
+            </tr>
+            <tr>
+              <td class="py-2.5 px-3.5 font-semibold text-slate-900 whitespace-nowrap bg-slate-50/40">📌 极高藏播</td>
+              <td class="py-2.5 px-3 font-mono font-bold text-emerald-700">+3</td>
+              <td class="py-2.5 px-3">互动密度</td>
+              <td class="py-2.5 px-3 text-xs"><code class="font-mono">favRatio ≥ 8%</code> 且 <code class="font-mono">favorites ≥ 300</code></td>
+              <td class="py-2.5 px-3 text-xs">无互斥</td>
+            </tr>
+            <tr>
+              <td class="py-2.5 px-3.5 font-semibold text-slate-900 whitespace-nowrap bg-slate-50/40">📚 压箱宝典</td>
+              <td class="py-2.5 px-3 font-mono font-bold text-emerald-700">+4</td>
+              <td class="py-2.5 px-3">干货纯度</td>
+              <td class="py-2.5 px-3 text-xs"><code class="font-mono">favLikeRatio ≥ 1.20</code> 且 <code class="font-mono">favorites ≥ 500</code></td>
+              <td class="py-2.5 px-3 text-xs">与「💎 纯度极高」二选一</td>
+            </tr>
+            <tr>
+              <td class="py-2.5 px-3.5 font-semibold text-slate-900 whitespace-nowrap bg-slate-50/40">💎 纯度极高</td>
+              <td class="py-2.5 px-3 font-mono font-bold text-emerald-700">+2</td>
+              <td class="py-2.5 px-3">干货纯度</td>
+              <td class="py-2.5 px-3 text-xs"><code class="font-mono">favLikeRatio ≥ 0.90</code> 且 <code class="font-mono">favorites ≥ 300</code></td>
+              <td class="py-2.5 px-3 text-xs">「📚 压箱宝典」降级档</td>
+            </tr>
+            <tr>
+              <td class="py-2.5 px-3.5 font-semibold text-slate-900 whitespace-nowrap bg-slate-50/40">👑 现象级破圈</td>
+              <td class="py-2.5 px-3 font-mono font-bold text-emerald-700">+4</td>
+              <td class="py-2.5 px-3">破圈体量</td>
+              <td class="py-2.5 px-3 text-xs"><code class="font-mono">play ≥ 300万</code> 且 <code class="font-mono">likeRatio*playFactor ≥ 5%</code> 且 <code class="font-mono">favRatio*playFactor ≥ 2.5%</code></td>
+              <td class="py-2.5 px-3 text-xs">与「🌊 百万不稀释」二选一；免疫娱乐扣分</td>
+            </tr>
+            <tr>
+              <td class="py-2.5 px-3.5 font-semibold text-slate-900 whitespace-nowrap bg-slate-50/40">🌊 百万不稀释</td>
+              <td class="py-2.5 px-3 font-mono font-bold text-emerald-700">+3</td>
+              <td class="py-2.5 px-3">破圈体量</td>
+              <td class="py-2.5 px-3 text-xs"><code class="font-mono">play ≥ 100万</code> 且 <code class="font-mono">likeRatio*playFactor ≥ 5%</code></td>
+              <td class="py-2.5 px-3 text-xs">「👑 现象级破圈」降级档</td>
+            </tr>
+            <tr>
+              <td class="py-2.5 px-3.5 font-semibold text-slate-900 whitespace-nowrap bg-slate-50/40">🎬 超长精作</td>
+              <td class="py-2.5 px-3 font-mono font-bold text-emerald-700">+3</td>
+              <td class="py-2.5 px-3">篇幅密度</td>
+              <td class="py-2.5 px-3 text-xs"><code class="font-mono">durationMinutes ≥ 45</code> 且 <code class="font-mono">normLikeRatio ≥ 4%</code></td>
+              <td class="py-2.5 px-3 text-xs">时长三档互斥（优先最高）</td>
+            </tr>
+            <tr>
+              <td class="py-2.5 px-3.5 font-semibold text-slate-900 whitespace-nowrap bg-slate-50/40">⏱️ 长篇硬核</td>
+              <td class="py-2.5 px-3 font-mono font-bold text-emerald-700">+2</td>
+              <td class="py-2.5 px-3">篇幅密度</td>
+              <td class="py-2.5 px-3 text-xs"><code class="font-mono">durationMinutes ≥ 20</code> 且 <code class="font-mono">normLikeRatio ≥ 5%</code></td>
+              <td class="py-2.5 px-3 text-xs">时长三档互斥</td>
+            </tr>
+            <tr>
+              <td class="py-2.5 px-3.5 font-semibold text-slate-900 whitespace-nowrap bg-slate-50/40">⚡ 短小精悍</td>
+              <td class="py-2.5 px-3 font-mono font-bold text-emerald-700">+2</td>
+              <td class="py-2.5 px-3">篇幅密度</td>
+              <td class="py-2.5 px-3 text-xs"><code class="font-mono">0 &lt; durationMinutes ≤ 2</code> 且 <code class="font-mono">likeRatio ≥ 10%</code> 且 <code class="font-mono">favRatio ≥ 4%</code></td>
+              <td class="py-2.5 px-3 text-xs">时长三档互斥</td>
+            </tr>
+            <tr>
+              <td class="py-2.5 px-3.5 font-semibold text-slate-900 whitespace-nowrap bg-slate-50/40">📑 系统合集</td>
+              <td class="py-2.5 px-3 font-mono font-bold text-emerald-700">+1</td>
+              <td class="py-2.5 px-3">内容结构</td>
+              <td class="py-2.5 px-3 text-xs"><code class="font-mono">durationMinutes ≥ 15</code> 且 <code class="font-mono">favLikeRatio ≥ 0.5</code> 且标题命中合集正则</td>
+              <td class="py-2.5 px-3 text-xs">需匹配合集关键词</td>
+            </tr>
+            <tr>
+              <td class="py-2.5 px-3.5 font-semibold text-slate-900 whitespace-nowrap bg-slate-50/40">⚖️ 六边形平衡</td>
+              <td class="py-2.5 px-3 font-mono font-bold text-emerald-700">+2</td>
+              <td class="py-2.5 px-3">全维均衡</td>
+              <td class="py-2.5 px-3 text-xs"><code class="font-mono">likeRatio ≥ 5%</code> 且 <code class="font-mono">favRatio ≥ 2.5%</code> 且 <code class="font-mono">danmakuDensity ≥ 8</code> 且 <code class="font-mono">reviewRatio ≥ 0.2%</code></td>
+              <td class="py-2.5 px-3 text-xs">四项指标同时达标</td>
+            </tr>
+            <tr>
+              <td class="py-2.5 px-3.5 font-semibold text-slate-900 whitespace-nowrap bg-slate-50/40">💬 满屏名场面</td>
+              <td class="py-2.5 px-3 font-mono font-bold text-emerald-700">+2</td>
+              <td class="py-2.5 px-3">弹幕氛围</td>
+              <td class="py-2.5 px-3 text-xs"><code class="font-mono">danmakuDensity ≥ 30</code> 且 <code class="font-mono">danmaku ≥ 500</code></td>
+              <td class="py-2.5 px-3 text-xs">与「🔇 静默纯享」二选一</td>
+            </tr>
+            <tr>
+              <td class="py-2.5 px-3.5 font-semibold text-slate-900 whitespace-nowrap bg-slate-50/40">🔇 静默纯享</td>
+              <td class="py-2.5 px-3 font-mono font-bold text-emerald-700">+1</td>
+              <td class="py-2.5 px-3">弹幕氛围</td>
+              <td class="py-2.5 px-3 text-xs"><code class="font-mono">durationMinutes ≥ 3</code> 且 <code class="font-mono">danmakuDensity &lt; 0.5</code> 且 <code class="font-mono">likeRatio ≥ 6%</code></td>
+              <td class="py-2.5 px-3 text-xs">保护音乐/ASMR/安静干货</td>
+            </tr>
+            <tr>
+              <td class="py-2.5 px-3.5 font-semibold text-slate-900 whitespace-nowrap bg-slate-50/40">💬 热评如潮</td>
+              <td class="py-2.5 px-3 font-mono font-bold text-emerald-700">+3</td>
+              <td class="py-2.5 px-3">评论共鸣</td>
+              <td class="py-2.5 px-3 text-xs"><code class="font-mono">review ≥ 2000</code> · <code class="font-mono">likeRatio ≥ 4%</code> · <code class="font-mono">2% ≤ reviewLikeRatio ≤ 15%</code></td>
+              <td class="py-2.5 px-3 text-xs">与「🗣️ 深度共鸣」二选一</td>
+            </tr>
+            <tr>
+              <td class="py-2.5 px-3.5 font-semibold text-slate-900 whitespace-nowrap bg-slate-50/40">🗣️ 深度共鸣</td>
+              <td class="py-2.5 px-3 font-mono font-bold text-emerald-700">+2</td>
+              <td class="py-2.5 px-3">评论共鸣</td>
+              <td class="py-2.5 px-3 text-xs"><code class="font-mono">review ≥ 500</code> · <code class="font-mono">likeRatio ≥ 5%</code> · <code class="font-mono">2% ≤ reviewLikeRatio ≤ 12%</code></td>
+              <td class="py-2.5 px-3 text-xs">「💬 热评如潮」降级档</td>
+            </tr>
+            <tr>
+              <td class="py-2.5 px-3.5 font-semibold text-slate-900 whitespace-nowrap bg-slate-50/40">🏛️ 三年经典</td>
+              <td class="py-2.5 px-3 font-mono font-bold text-emerald-700">+4</td>
+              <td class="py-2.5 px-3">时间检验</td>
+              <td class="py-2.5 px-3 text-xs"><code class="font-mono">ageDays ≥ 1095</code> 且（<code class="font-mono">playLikeRatio ≥ 5%</code> 或 <code class="font-mono">playFavRatio ≥ 3%</code>）</td>
+              <td class="py-2.5 px-3 text-xs">时间维度三选一</td>
+            </tr>
+            <tr>
+              <td class="py-2.5 px-3.5 font-semibold text-slate-900 whitespace-nowrap bg-slate-50/40">🏛️ 跨年长青</td>
+              <td class="py-2.5 px-3 font-mono font-bold text-emerald-700">+2</td>
+              <td class="py-2.5 px-3">时间检验</td>
+              <td class="py-2.5 px-3 text-xs"><code class="font-mono">ageDays ≥ 365</code> 且（<code class="font-mono">playLikeRatio ≥ 5%</code> 或 <code class="font-mono">playFavRatio ≥ 3%</code>）</td>
+              <td class="py-2.5 px-3 text-xs">「🏛️ 三年经典」降级档</td>
+            </tr>
+            <tr>
+              <td class="py-2.5 px-3.5 font-semibold text-slate-900 whitespace-nowrap bg-slate-50/40">📂 干货分区</td>
+              <td class="py-2.5 px-3 font-mono font-bold text-emerald-700">+1</td>
+              <td class="py-2.5 px-3">分区偏置</td>
+              <td class="py-2.5 px-3 text-xs">分区名命中 <code class="font-mono">HARDCORE_BOOST_ZONE_RE</code></td>
+              <td class="py-2.5 px-3 text-xs">与「🎈 娱乐微调」互斥</td>
+            </tr>
+            <tr class="bg-rose-50/20">
+              <td class="py-2.5 px-3.5 font-semibold text-rose-900 whitespace-nowrap bg-rose-50/40">⏳ 新片冷静</td>
+              <td class="py-2.5 px-3 font-mono font-bold text-rose-600">-3</td>
+              <td class="py-2.5 px-3">时间防虚高</td>
+              <td class="py-2.5 px-3 text-xs"><code class="font-mono">0 ≤ ageDays &lt; 2</code> 且 <code class="font-mono">band.base ≥ 50</code></td>
+              <td class="py-2.5 px-3 text-xs">仅对高分段新片生效</td>
+            </tr>
+            <tr class="bg-rose-50/20">
+              <td class="py-2.5 px-3.5 font-semibold text-rose-900 whitespace-nowrap bg-rose-50/40">🕳️ 标题党预警</td>
+              <td class="py-2.5 px-3 font-mono font-bold text-rose-600">-3</td>
+              <td class="py-2.5 px-3">低质防线</td>
+              <td class="py-2.5 px-3 text-xs"><code class="font-mono">play ≥ 10万</code> 且 <code class="font-mono">likeRatio &lt; 1.5%</code> 且 <code class="font-mono">favRatio &lt; 0.8%</code></td>
+              <td class="py-2.5 px-3 text-xs">十万播低转化</td>
+            </tr>
+            <tr class="bg-rose-50/20">
+              <td class="py-2.5 px-3.5 font-semibold text-rose-900 whitespace-nowrap bg-rose-50/40">⚔️ 争议高发</td>
+              <td class="py-2.5 px-3 font-mono font-bold text-rose-600">-2</td>
+              <td class="py-2.5 px-3">争议偏置</td>
+              <td class="py-2.5 px-3 text-xs">非干货区且 <code class="font-mono">reviewLikeRatio ≥ 20%</code> 且 <code class="font-mono">review ≥ 300</code></td>
+              <td class="py-2.5 px-3 text-xs">干货区豁免（防求资源误伤）</td>
+            </tr>
+            <tr class="bg-rose-50/20">
+              <td class="py-2.5 px-3.5 font-semibold text-rose-900 whitespace-nowrap bg-rose-50/40">🤖 长篇冷清</td>
+              <td class="py-2.5 px-3 font-mono font-bold text-rose-600">-1</td>
+              <td class="py-2.5 px-3">互动异常</td>
+              <td class="py-2.5 px-3 text-xs">非干货区且 <code class="font-mono">durationMinutes ≥ 10</code> · <code class="font-mono">danmaku &lt; 10</code> · <code class="font-mono">play ≥ 1万</code></td>
+              <td class="py-2.5 px-3 text-xs">干货区豁免</td>
+            </tr>
+            <tr class="bg-rose-50/20">
+              <td class="py-2.5 px-3.5 font-semibold text-rose-900 whitespace-nowrap bg-rose-50/40">🎈 娱乐微调</td>
+              <td class="py-2.5 px-3 font-mono font-bold text-rose-600">-2</td>
+              <td class="py-2.5 px-3">分区偏置</td>
+              <td class="py-2.5 px-3 text-xs">娱乐区且非 <code class="font-mono">q-hall-of-fame</code> 且非「👑 现象级破圈」</td>
+              <td class="py-2.5 px-3 text-xs">神作/现象级豁免</td>
+            </tr>
+            <tr class="bg-rose-50/20">
+              <td class="py-2.5 px-3.5 font-semibold text-rose-900 whitespace-nowrap bg-rose-50/40">📉 互动平淡</td>
+              <td class="py-2.5 px-3 font-mono font-bold text-rose-600">-4</td>
+              <td class="py-2.5 px-3">低转化压分</td>
+              <td class="py-2.5 px-3 text-xs"><code class="font-mono">qualityClass === 'q-routine'</code> 且 <code class="font-mono">likeRatio &lt; 2%</code> 且 <code class="font-mono">favRatio &lt; 1%</code></td>
+              <td class="py-2.5 px-3 text-xs">仅针对稳健良作低端样本</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 第五部分：分区与意图微调对比 -->
+    <section id="zones" class="bg-white rounded-2xl p-4 sm:p-6 md:p-8 shadow-sm border border-slate-200">
+      <div class="flex items-center gap-2 mb-4 sm:mb-5 pb-3 border-b border-slate-100">
+        <div class="w-2 sm:w-2.5 h-5 sm:h-6 bg-sky-600 rounded-full"></div>
+        <h2 class="text-lg sm:text-2xl font-bold text-slate-900 tracking-tight">五、分区与标题意图校准对比</h2>
+      </div>
+
+      <div class="text-[11px] text-slate-400 mb-2 flex items-center gap-1 sm:hidden">
+        <span>👉</span><span>左右滑动查看各分区/意图的参数差异</span>
+      </div>
+
+      <div class="overflow-x-auto border border-slate-200 rounded-xl table-scroll">
+        <table class="min-w-[780px] w-full text-left border-collapse text-xs sm:text-sm">
+          <thead>
+            <tr class="border-b border-slate-200 bg-slate-50 text-slate-700">
+              <th class="py-3 px-3.5 font-semibold whitespace-nowrap bg-slate-100/70">校准维度</th>
+              <th class="py-3 px-3 font-semibold whitespace-nowrap">干货倾向分区 / 教程意图</th>
+              <th class="py-3 px-3 font-semibold whitespace-nowrap">常规分区（默认）</th>
+              <th class="py-3 px-3 font-semibold whitespace-nowrap">纯娱乐倾向分区</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-100 text-slate-600">
+            <tr>
+              <td class="py-2.5 px-3.5 font-semibold text-slate-900 whitespace-nowrap bg-slate-50/40">匹配范围</td>
+              <td class="py-2.5 px-3 text-xs">科普/技术/软件/编程/开发/数码/教程/财经/社科/心理/法律/职场/学习/机械/极客/设计/摄影/人文/历史，或标题/Tag含教程攻略实操词</td>
+              <td class="py-2.5 px-3 text-xs">未命中左右两类正则的其余分区</td>
+              <td class="py-2.5 px-3 text-xs">宅舞/舞蹈/颜值/服饰/时尚/明星/鬼畜/搞笑/日常/运动/萌宠/动物/美食/演奏/翻唱/MAD/MMD/手书</td>
+            </tr>
+            <tr>
+              <td class="py-2.5 px-3.5 font-semibold text-slate-900 whitespace-nowrap bg-slate-50/40">干货门槛系数 <code class="font-mono text-xs">hardcoreMult</code></td>
+              <td class="py-2.5 px-3 font-mono font-bold text-emerald-700">0.85x（放宽 15%）</td>
+              <td class="py-2.5 px-3 font-mono">1.00x</td>
+              <td class="py-2.5 px-3 font-mono text-amber-600">1.15x（收紧 15%）</td>
+            </tr>
+            <tr>
+              <td class="py-2.5 px-3.5 font-semibold text-slate-900 whitespace-nowrap bg-slate-50/40">干货最低藏赞比 <code class="font-mono text-xs">minFavLike</code></td>
+              <td class="py-2.5 px-3 font-mono font-bold text-emerald-700">0.30</td>
+              <td class="py-2.5 px-3 font-mono">0.40</td>
+              <td class="py-2.5 px-3 font-mono text-amber-600">0.55</td>
+            </tr>
+            <tr>
+              <td class="py-2.5 px-3.5 font-semibold text-slate-900 whitespace-nowrap bg-slate-50/40">激辩评赞比阈值 <code class="font-mono text-xs">debateRatio</code></td>
+              <td class="py-2.5 px-3 font-mono font-semibold text-sky-700">≥ 18%（防求资源/报错误判）</td>
+              <td class="py-2.5 px-3 font-mono">≥ 10%</td>
+              <td class="py-2.5 px-3 font-mono">≥ 10%</td>
+            </tr>
+            <tr>
+              <td class="py-2.5 px-3.5 font-semibold text-slate-900 whitespace-nowrap bg-slate-50/40">弹幕密集密度乘数 <code class="font-mono text-xs">dmDensityMult</code></td>
+              <td class="py-2.5 px-3 font-mono">1.00x</td>
+              <td class="py-2.5 px-3 font-mono">1.00x</td>
+              <td class="py-2.5 px-3 font-mono text-amber-600">1.15x（上调 15%）</td>
+            </tr>
+            <tr>
+              <td class="py-2.5 px-3.5 font-semibold text-slate-900 whitespace-nowrap bg-slate-50/40">默认赛道权重切换</td>
+              <td class="py-2.5 px-3 text-xs font-medium text-sky-700">赞 45% · 藏 50% · 弹幕 5%</td>
+              <td class="py-2.5 px-3 text-xs">赞 50% · 藏 35% · 弹幕 15%</td>
+              <td class="py-2.5 px-3 text-xs">赞 50% · 藏 35% · 弹幕 15%</td>
+            </tr>
+            <tr>
+              <td class="py-2.5 px-3.5 font-semibold text-slate-900 whitespace-nowrap bg-slate-50/40">词条偏置与豁免</td>
+              <td class="py-2.5 px-3 text-xs text-emerald-700">+1 分（📂 干货分区）；豁免争议/长篇冷清扣分</td>
+              <td class="py-2.5 px-3 text-xs">无额外偏置</td>
+              <td class="py-2.5 px-3 text-xs text-rose-600">-2 分（🎈 娱乐微调，神作/现象级豁免）</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- 页脚 -->
+  <footer class="border-t border-slate-200 bg-white py-6 sm:py-8 text-center text-xs text-slate-500">
+    <div class="max-w-6xl mx-auto px-4">
+      <p>B站搜索净化器 — 视频品级与打分全维度参数对照</p>
+      <p class="mt-1">基于版本：v3.1.1 (9aa86b5) • 2026</p>
+    </div>
+  </footer>
+
+  <script>
+    if (typeof mermaid !== 'undefined') {
+      mermaid.initialize({ startOnLoad: true, theme: 'neutral' });
+    }
+  </script>
+</body>
+</html>
