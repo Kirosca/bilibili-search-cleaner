@@ -1,0 +1,29 @@
+# Patch / diff 临时文件
+*.patch
+*.diff
+
+# 编辑器与系统
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+*~
+
+# Node / Vite 构建产物
+node_modules/
+dist/
+.vite/
+
+# 日志
+*.log
+npm-debug.log*
+
+# 环境变量
+.env
+.env.local
+
+# 备份与草稿
+scratch/
+*.bak
+*.tmp
