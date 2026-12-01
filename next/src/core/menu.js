@@ -8,6 +8,7 @@ let dimmedMenuId = null;
 let waterfallMenuId = null;
 let evalBadgeMenuId = null;
 let evalModeMenuId = null;
+let evalScoreMenuId = null;
 
 // 外部模块注入的回调钩子，避免循环依赖
 const handlers = {
@@ -33,6 +34,25 @@ export function applyEvaluationBadgeState() {
   if (document.documentElement) {
     document.documentElement.classList.toggle('bili-eval-badge-enabled', state.isEvaluationBadge);
   }
+}
+
+/**
+ * 应用封面显性评分的 CSS 根类名
+ */
+export function applyEvalScoreState() {
+  if (document.documentElement) {
+    document.documentElement.classList.toggle('bili-eval-score-enabled', state.isEvalScoreEnabled);
+  }
+}
+
+/**
+ * 切换封面显性评分显示状态并持久化配置（O(1) 根类名切换，1000+ 卡片零重算）
+ */
+export function toggleEvalScore() {
+  state.isEvalScoreEnabled = !state.isEvalScoreEnabled;
+  localStorage.setItem('bili_cleaner_eval_score', String(state.isEvalScoreEnabled));
+  applyEvalScoreState();
+  registerMenu();
 }
 
 /**
@@ -215,6 +235,7 @@ export function registerMenu() {
       waterfallMenuId,
       evalBadgeMenuId,
       evalModeMenuId,
+      evalScoreMenuId,
     ];
     ids.forEach((id) => {
       if (id !== null) {
@@ -225,6 +246,7 @@ export function registerMenu() {
     });
     dimmedMenuId = null;
     evalModeMenuId = null;
+    evalScoreMenuId = null;
   }
 
   const isAllEnabled =
@@ -261,8 +283,12 @@ export function registerMenu() {
 
   if (state.isEvaluationBadge) {
     evalModeMenuId = GM_registerMenuCommand(
-      `  └─ 标签可见范围: ${state.isEvalFullMode ? '📑 全部展示' : '✨ 仅精选'}`,
+      `  ├─ 标签可见范围: ${state.isEvalFullMode ? '📑 全部展示' : '✨ 仅精选'}`,
       toggleEvalMode
+    );
+    evalScoreMenuId = GM_registerMenuCommand(
+      `  └─ 封面显性评分: ${state.isEvalScoreEnabled ? '✅ 已开启' : '❌ 已关闭'}`,
+      toggleEvalScore
     );
   }
 }

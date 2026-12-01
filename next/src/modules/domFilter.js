@@ -1,4 +1,4 @@
-import { state, videoTagMap, videoStatMap, clearPurifiedMarks } from '../core/state.js';
+import { state, videoTagMap, videoStatMap, isVideoSearchPath, clearPurifiedMarks } from '../core/state.js';
 import { cleanText } from '../core/text.js';
 import { getSearchKeywords } from './syntax.js';
 import { scanInitialState } from './network.js';
@@ -7,14 +7,12 @@ let isProcessing = false;
 
 const domHandlers = {
   extractStatFromCard: () => ({ play: 0, like: 0, favorites: 0, danmaku: 0, duration: '', review: 0, isPartial: true }),
+  computeQualityMetrics: () => null,
   getQualityQuadrant: () => null,
   renderBadgeColumn: () => {},
   injectQualityFilterRow: () => {},
   updateQualityFilterCounts: () => {},
-  updateViewportPage: () => {},
-  bindWaterfallObserver: () => {},
-  checkSearchChange: () => {},
-  getCurrentObservedPager: () => null,
+  syncWaterfallLifecycle: () => {},
   toggleSyntaxFilter: () => {},
 };
 
@@ -44,7 +42,7 @@ export function filterDOMElements(target = document) {
       scanInitialState();
     }
 
-    const currentSearchQuery = window.location.search;
+    const currentSearchQuery = window.location.pathname + window.location.search;
     const qualityFilterKey = Array.from(state.activeQualityFilters).sort().join(',');
     const currentQueryKey =
       currentSearchQuery + '_' + (state.isSyntaxFilter ? 'syn1' : 'syn0') + '_' + qualityFilterKey;
@@ -53,15 +51,28 @@ export function filterDOMElements(target = document) {
     if (Array.isArray(target)) {
       elements = target;
     } else if (target && target.nodeType) {
-      elements = target.querySelectorAll
-        ? target.querySelectorAll('.bili-video-card, .video-list-item, div[class*="col_"], .bili-live-card')
-        : [target];
+      if (target.querySelectorAll) {
+        elements = target.querySelectorAll('.video-list-item, div[class*="col_"], .bili-live-card');
+        if (elements.length === 0) {
+          elements = target.querySelectorAll('.bili-video-card');
+        }
+      } else {
+        elements = [target];
+      }
     } else {
-      elements = document.querySelectorAll('.bili-video-card, .video-list-item, div[class*="col_"], .bili-live-card');
+      elements = document.querySelectorAll('.video-list-item, div[class*="col_"], .bili-live-card');
+      if (elements.length === 0) {
+        elements = document.querySelectorAll('.bili-video-card');
+      }
     }
+
+    let processedCount = 0;
+    const seenBatchCards = new Set();
 
     elements.forEach((el) => {
       const card = el.closest('[class*="col_"], .video-list-item, .bili-live-card') || el;
+      if (seenBatchCards.has(card)) return;
+      seenBatchCards.add(card);
 
       if (card.closest('.activity-game-list, .activity-card, .activity-game-list-item')) return;
       if (card.querySelector('.bili-video-card__info--ad, svg.bili-video-card__info--ad-creative, a[href*="cm.bilibili.com"]'))
@@ -88,7 +99,7 @@ export function filterDOMElements(target = document) {
       if (matchVideo) id = matchVideo[1];
       else if (matchLive) id = matchLive[1];
 
-      const videoTags = cleanText(videoTagMap.get(id) || '', onFallbackLoaded);
+      const videoTags = id ? videoTagMap.get(id.toLowerCase()) || videoTagMap.get(id) || '' : '';
 
       const authorEl = card.querySelector(
         'a[href*="space.bilibili.com"], .bili-video-card__info--author, .up-name, .bili-live-card__info--uname'
@@ -111,22 +122,29 @@ export function filterDOMElements(target = document) {
       }
 
       let quadrant = null;
+      let metrics = null;
       let hasFullStat = false;
       const isLiveCard =
         card.matches('.bili-live-card') ||
         Boolean(matchLive) ||
         Boolean(card.querySelector('.bili-video-card__info--living, .v-inline-live-player'));
+      const isCheeseCard = link.includes('/cheese/');
       const coverEl = card.querySelector('.v-img.bili-video-card__cover, .bili-video-card__cover');
-      if (coverEl && !isLiveCard) {
+      if (coverEl && !isLiveCard && !isCheeseCard) {
         let stat = id ? videoStatMap.get(id.toLowerCase()) || videoStatMap.get(id) : null;
         if (stat) {
           hasFullStat = true;
         } else {
           stat = domHandlers.extractStatFromCard(card);
         }
-        quadrant = domHandlers.getQualityQuadrant(stat);
-        domHandlers.renderBadgeColumn(coverEl, stat);
-      } else if (isLiveCard) {
+        let evalCtx = null;
+        if (!stat.isPartial) {
+          evalCtx = { title, tags: videoTags };
+          metrics = domHandlers.computeQualityMetrics(stat);
+          quadrant = domHandlers.getQualityQuadrant(stat, metrics, evalCtx);
+        }
+        domHandlers.renderBadgeColumn(coverEl, stat, quadrant, metrics, evalCtx);
+      } else if (isLiveCard || isCheeseCard) {
         hasFullStat = true;
         if (coverEl) {
           const existingBadge = coverEl.querySelector(':scope > .bili-cleaner-badge-col');
@@ -135,7 +153,7 @@ export function filterDOMElements(target = document) {
       }
 
       const isTagReady = !tags.length || videoTagMap.size > 0 || !state.isSyntaxFilter;
-      const isStatReady = !state.isEvaluationBadge || hasFullStat;
+      const isStatReady = !state.isEvaluationBadge || hasFullStat || !coverEl || videoStatMap.size > 0;
       if (card.dataset.externalHidden === undefined && card.style.display !== 'none') {
         card.dataset.externalHidden = getComputedStyle(card).display === 'none' ? '1' : '0';
       }
@@ -147,7 +165,7 @@ export function filterDOMElements(target = document) {
       }
 
       let isQualityFail = false;
-      if (state.isEvaluationBadge && state.activeQualityFilters.size > 0) {
+      if (state.isEvaluationBadge && isVideoSearchPath() && state.activeQualityFilters.size > 0) {
         const qClass = quadrant?.className;
         if (!qClass || !state.activeQualityFilters.has(qClass)) {
           isQualityFail = true;
@@ -164,13 +182,14 @@ export function filterDOMElements(target = document) {
         card.style.removeProperty('display');
         innerCard.classList.toggle('bili-cleaner-dimmed', isSyntaxFail);
       }
+      processedCount++;
     });
 
-    if (state.isEvaluationBadge) {
-      domHandlers.updateQualityFilterCounts();
-    }
-    if (state.isWaterfall) {
-      domHandlers.updateViewportPage();
+    if (processedCount > 0) {
+      if (state.isEvaluationBadge) {
+        domHandlers.updateQualityFilterCounts();
+      }
+      domHandlers.syncWaterfallLifecycle('filter');
     }
   } finally {
     isProcessing = false;
@@ -246,14 +265,7 @@ export function initDomObserver() {
     rafId = requestAnimationFrame(() => {
       filterDOMElements();
       bindStickyObserver();
-      if (state.isWaterfall) {
-        const currentPager = document.querySelector('.vui_pagenation, .vui_pagenation--btns');
-        const observedPager = domHandlers.getCurrentObservedPager();
-        if (currentPager && (!observedPager || observedPager !== currentPager || !observedPager.isConnected)) {
-          domHandlers.bindWaterfallObserver();
-        }
-      }
-      domHandlers.checkSearchChange();
+      domHandlers.syncWaterfallLifecycle('dom');
     });
   });
   observer.observe(document.documentElement, { childList: true, subtree: true });

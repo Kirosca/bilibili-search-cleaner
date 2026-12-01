@@ -6,6 +6,7 @@ import {
   applyDimmedState,
   applyFilterStickyState,
   applyEvaluationBadgeState,
+  applyEvalScoreState,
   toggleSyntaxFilter,
 } from './core/menu.js';
 import { initNetworkHooks, scanInitialState } from './modules/network.js';
@@ -21,18 +22,15 @@ import {
   setWaterfallHandlers,
   getMainListContainer,
   updateViewportPage,
-  bindWaterfallObserver,
-  checkSearchChange,
-  onOfficialSearchMounted,
   syncWaterfallLifecycle,
   initWaterfallListeners,
-  checkWaterfallFillScreen,
 } from './modules/waterfall.js';
 import {
   setQualityHandlers,
   injectQualityFilterRow,
   updateQualityFilterCounts,
   extractStatFromCard,
+  computeQualityMetrics,
   getQualityQuadrant,
   renderBadgeColumn,
 } from './modules/quality.js';
@@ -60,14 +58,12 @@ function bootstrap() {
 
   setDomFilterHandlers({
     extractStatFromCard,
+    computeQualityMetrics,
     getQualityQuadrant,
     renderBadgeColumn,
     injectQualityFilterRow,
     updateQualityFilterCounts,
-    updateViewportPage,
-    bindWaterfallObserver,
-    checkSearchChange,
-    getCurrentObservedPager: () => state.currentObservedPager,
+    syncWaterfallLifecycle,
     toggleSyntaxFilter,
   });
 
@@ -75,11 +71,12 @@ function bootstrap() {
     filterDOMElements,
     renderBadgeColumn,
     updateQualityFilterCounts,
+    bindStickyObserver,
   });
 
   setQualityHandlers({
     filterDOMElements,
-    checkWaterfallFillScreen,
+    syncWaterfallLifecycle,
     getMainListContainer,
   });
 
@@ -88,30 +85,32 @@ function bootstrap() {
   applyDimmedState();
   applyFilterStickyState();
   applyEvaluationBadgeState();
+  applyEvalScoreState();
 
   initNetworkHooks({
     filterDOMElements,
-    onOfficialSearchMounted,
+    onOfficialSearchMounted: syncWaterfallLifecycle,
   });
 
   initDomObserver();
   initSearchShortcut();
   initWaterfallListeners();
 
-  const onReady = () => {
+  const onReady = (reason) => {
     applyEvaluationBadgeState();
+    applyEvalScoreState();
     if (scanInitialState()) {
       clearPurifiedMarks();
     }
     filterDOMElements();
     bindStickyObserver();
-    syncWaterfallLifecycle();
+    syncWaterfallLifecycle(reason);
   };
 
-  window.addEventListener('DOMContentLoaded', onReady);
-  window.addEventListener('load', onReady);
+  window.addEventListener('DOMContentLoaded', () => onReady('mount'));
+  window.addEventListener('load', () => onReady('load'));
 
-  console.log('[Bilibili 搜索净化] 3.0.0 (模块化架构) 已启动。');
+  console.log('[Bilibili 搜索净化] 3.1.1 (模块化架构) 已启动。');
 }
 
 bootstrap();

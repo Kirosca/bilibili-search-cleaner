@@ -181,7 +181,7 @@ export async function getWbiKeys() {
       const sub_url = initState.wbi_img.sub_url;
       const img_key = img_url.slice(img_url.lastIndexOf('/') + 1, img_url.lastIndexOf('.'));
       const sub_key = sub_url.slice(sub_url.lastIndexOf('/') + 1, sub_url.lastIndexOf('.'));
-      state.cachedWbiKeys = { img_key, sub_key };
+      state.cachedWbiKeys = { img_key, sub_key, mixin_key: getMixinKey(img_key + sub_key) };
       return state.cachedWbiKeys;
     }
     const navRes = await targetWindow.fetch('https://api.bilibili.com/x/web-interface/nav');
@@ -191,7 +191,7 @@ export async function getWbiKeys() {
       const sub_url = navData.data.wbi_img.sub_url;
       const img_key = img_url.slice(img_url.lastIndexOf('/') + 1, img_url.lastIndexOf('.'));
       const sub_key = sub_url.slice(sub_url.lastIndexOf('/') + 1, sub_url.lastIndexOf('.'));
-      state.cachedWbiKeys = { img_key, sub_key };
+      state.cachedWbiKeys = { img_key, sub_key, mixin_key: getMixinKey(img_key + sub_key) };
       return state.cachedWbiKeys;
     }
   } catch {}
@@ -201,8 +201,8 @@ export async function getWbiKeys() {
 /**
  * 对请求参数进行 Wbi 签名并生成带 wts 与 w_rid 的查询字符串
  */
-export function signWbi(params, img_key, sub_key) {
-  const mixin_key = getMixinKey(img_key + sub_key);
+export function signWbi(params, img_key, sub_key, cachedMixinKey) {
+  const mixin_key = cachedMixinKey || getMixinKey(img_key + sub_key);
   const curr_time = Math.round(Date.now() / 1000);
   const chr_filter = /[!'()*]/g;
   const query = [];

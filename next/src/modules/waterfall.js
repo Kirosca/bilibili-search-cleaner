@@ -1,4 +1,12 @@
-import { state, targetWindow, videoTagMap, videoStatMap, seenBvidMap } from '../core/state.js';
+import {
+  state,
+  targetWindow,
+  videoTagMap,
+  videoStatMap,
+  seenBvidMap,
+  internalFetchSignals,
+  isVideoSearchPath,
+} from '../core/state.js';
 import { cleanText, formatStat, formatDuration } from '../core/text.js';
 import { getCleanApiKeyword } from './syntax.js';
 import { getWbiKeys, signWbi } from './wbi.js';
@@ -10,6 +18,7 @@ const wfHandlers = {
   filterDOMElements: () => {},
   renderBadgeColumn: () => {},
   updateQualityFilterCounts: () => {},
+  bindStickyObserver: () => {},
 };
 
 export function setWaterfallHandlers(nextHandlers) {
@@ -692,6 +701,7 @@ export async function triggerLoadNextPage() {
 
   const sessionSeq = state.pagingSessionSeq;
   const controller = new AbortController();
+  internalFetchSignals.add(controller.signal);
   state.pagingAbortController = controller;
 
   state.currentPagingPromise = (async () => {
@@ -739,7 +749,7 @@ export async function triggerLoadNextPage() {
         }),
       };
 
-      const signedQs = signWbi(queryObj, keys.img_key, keys.sub_key);
+      const signedQs = signWbi(queryObj, keys.img_key, keys.sub_key, keys.mixin_key);
       const res = await targetWindow.fetch(`${apiBase}?${signedQs}`, {
         headers: { Referer: 'https://search.bilibili.com/' },
         signal: controller.signal,
@@ -977,10 +987,68 @@ export function checkSearchChange() {
   }
 }
 
-export function syncWaterfallLifecycle() {
-  if (!document.body) return;
+export function syncWaterfallLifecycle(reason = 'sync') {
+  WaterfallLifecycle.sync(reason);
+}
 
-  if (state.isWaterfall) {
+let scrollRafId = null;
+let resizeTimer = null;
+
+function onWaterfallScroll() {
+  if (!state.isWaterfallMounted) return;
+  if (!scrollRafId) {
+    scrollRafId = requestAnimationFrame(() => {
+      scrollRafId = null;
+      updateViewportPage();
+    });
+  }
+  if (state.isWaterfallPaused || state.isPaging || state.isAllLoaded) return;
+  checkAndTriggerPaging();
+}
+
+function onWaterfallResize() {
+  if (!state.isWaterfallMounted) return;
+  if (resizeTimer) clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => {
+    if (!state.isWaterfallMounted) return;
+    updateViewportPage();
+    const curLoader = document.getElementById('bili-waterfall-loader');
+    if (curLoader && curLoader.classList.contains('ended')) return;
+    updateDynamicMaxPage();
+    if (!state.isAllLoaded && state.currentRequestedPage >= state.maxWaterfallPage) {
+      state.isAllLoaded = true;
+      showEndedLoader();
+    }
+  }, 150);
+}
+
+/**
+ * Vue 风格瀑布流生命周期控制器
+ */
+export const WaterfallLifecycle = {
+  shouldMount() {
+    if (!state.isWaterfall || !isVideoSearchPath()) return false;
+    try {
+      const kw = new URLSearchParams(window.location.search).get('keyword');
+      return Boolean(kw && kw.trim());
+    } catch {
+      return false;
+    }
+  },
+
+  sync(reason = 'sync') {
+    if (!document.body) return;
+    const targetMount = this.shouldMount();
+    if (targetMount && !state.isWaterfallMounted) {
+      this.onMounted();
+    } else if (!targetMount && state.isWaterfallMounted) {
+      this.onUnmounted();
+    } else if (targetMount && state.isWaterfallMounted) {
+      this.onUpdated(reason);
+    }
+  },
+
+  onMounted() {
     const currentUrl = new URL(window.location.href);
     const p = parseInt(currentUrl.searchParams.get('page') || '1', 10);
     const o = parseInt(currentUrl.searchParams.get('o') || '0', 10);
@@ -992,16 +1060,18 @@ export function syncWaterfallLifecycle() {
     }
 
     abortRunningPaging();
+    state.isWaterfallMounted = true;
     document.documentElement.classList.add('bili-waterfall-enabled');
 
     state.lastSearchSign = getSearchSignature();
     refreshSeenBvidsFromDOM();
 
+    const hasPager = Boolean(document.querySelector('.vui_pagenation, .vui_pagenation--btns'));
     updateDynamicMaxPage();
     state.currentRequestedPage = 1;
     state.currentViewportPage = 1;
     state.totalViewportPages = 1;
-    state.isAllLoaded = state.maxWaterfallPage <= 1;
+    state.isAllLoaded = hasPager || seenBvidMap.size > 0 ? state.maxWaterfallPage <= 1 : false;
     state.isPaging = false;
 
     updateViewportPage();
@@ -1014,33 +1084,134 @@ export function syncWaterfallLifecycle() {
       updateLoader(false);
     }
     bindWaterfallObserver();
-    setTimeout(checkAndTriggerPaging, 300);
-  } else {
+
+    window.addEventListener('scroll', onWaterfallScroll, { passive: true });
+    window.addEventListener('resize', onWaterfallResize, { passive: true });
+
+    setTimeout(() => {
+      if (state.isWaterfallMounted) checkAndTriggerPaging();
+    }, 300);
+  },
+
+  onUpdated(reason) {
+    if (!state.isWaterfallMounted) return;
+    switch (reason) {
+      case 'filter':
+        updateViewportPage();
+        checkWaterfallFillScreen();
+        break;
+      case 'official-search':
+        onOfficialSearchMounted();
+        break;
+      case 'dom': {
+        const currentPager = document.querySelector('.vui_pagenation, .vui_pagenation--btns');
+        const pagerChanged =
+          currentPager &&
+          (!state.currentObservedPager ||
+            state.currentObservedPager !== currentPager ||
+            !state.currentObservedPager.isConnected);
+        if (pagerChanged) {
+          if (seenBvidMap.size === 0) {
+            refreshSeenBvidsFromDOM();
+          }
+          updateDynamicMaxPage();
+          if (state.currentRequestedPage <= 1) {
+            state.isAllLoaded = state.maxWaterfallPage <= 1;
+            if (state.isAllLoaded) {
+              showEndedLoader();
+            } else {
+              updateLoader(false);
+            }
+          }
+          bindWaterfallObserver();
+          updateViewportPage();
+          updateBadge();
+        }
+        checkSearchChange();
+        break;
+      }
+      case 'search-trigger':
+        resetWaterfallForNewSearch(true);
+        break;
+      case 'route':
+        checkSearchChange();
+        break;
+      default: {
+        if (seenBvidMap.size === 0) {
+          refreshSeenBvidsFromDOM();
+        }
+        const hasPager = Boolean(document.querySelector('.vui_pagenation, .vui_pagenation--btns'));
+        updateDynamicMaxPage();
+        if (state.currentRequestedPage <= 1 && (hasPager || seenBvidMap.size > 0)) {
+          state.isAllLoaded = state.maxWaterfallPage <= 1;
+          if (state.isAllLoaded) {
+            showEndedLoader();
+          } else {
+            updateLoader(false);
+          }
+        }
+        updateViewportPage();
+        updateBadge();
+        bindWaterfallObserver();
+        break;
+      }
+    }
+  },
+
+  onUnmounted() {
+    state.isWaterfallMounted = false;
     abortRunningPaging();
+    window.removeEventListener('scroll', onWaterfallScroll);
+    window.removeEventListener('resize', onWaterfallResize);
+    if (scrollRafId) {
+      cancelAnimationFrame(scrollRafId);
+      scrollRafId = null;
+    }
+    if (resizeTimer) {
+      clearTimeout(resizeTimer);
+      resizeTimer = null;
+    }
+
     document.documentElement.classList.remove('bili-waterfall-enabled');
     if (state.waterfallObserver) {
       state.waterfallObserver.disconnect();
       state.waterfallObserver = null;
     }
     state.currentObservedPager = null;
+    state.lastSearchSign = '';
+
     const badge = document.getElementById('bili-waterfall-badge');
     if (badge) badge.remove();
 
     const loader = document.getElementById('bili-waterfall-loader');
     if (loader) loader.remove();
-  }
-}
+  },
+};
 
 /**
- * 绑定路由劫持、滚动与窗口大小自适应监听器
+ * 绑定路由劫持、分页器与搜索触发监听器，统一转发至 WaterfallLifecycle.sync()
  */
 export function initWaterfallListeners() {
   try {
+    let routeSyncTimer = null;
+    let pendingWithSticky = false;
+    const scheduleRouteSync = (reason, delay = 150, withSticky = false) => {
+      if (routeSyncTimer) clearTimeout(routeSyncTimer);
+      if (withSticky) pendingWithSticky = true;
+      routeSyncTimer = setTimeout(() => {
+        const shouldBindSticky = pendingWithSticky;
+        routeSyncTimer = null;
+        pendingWithSticky = false;
+        WaterfallLifecycle.sync(reason);
+        if (shouldBindSticky) wfHandlers.bindStickyObserver();
+      }, delay);
+    };
+
     const originPushState = targetWindow.history.pushState;
     if (originPushState) {
       targetWindow.history.pushState = function (...args) {
         const res = originPushState.apply(this, args);
-        setTimeout(checkSearchChange, 50);
+        scheduleRouteSync('route', 150, true);
         return res;
       };
     }
@@ -1048,19 +1219,24 @@ export function initWaterfallListeners() {
     if (originReplaceState) {
       targetWindow.history.replaceState = function (...args) {
         const res = originReplaceState.apply(this, args);
-        setTimeout(checkSearchChange, 50);
+        scheduleRouteSync('route', 150, true);
         return res;
       };
     }
     targetWindow.addEventListener('popstate', () => {
-      setTimeout(checkSearchChange, 50);
+      scheduleRouteSync('route', 150, true);
     });
 
     document.addEventListener(
       'click',
       (e) => {
-        const btn = e.target.closest('button.vui_pagenation--btn, button.vui_pagenation--btn-num');
-        if (btn) setTimeout(checkSearchChange, 80);
+        const btn =
+          e.target && e.target.closest
+            ? e.target.closest('button.vui_pagenation--btn, button.vui_pagenation--btn-num')
+            : null;
+        if (btn) {
+          scheduleRouteSync('route', 180, false);
+        }
       },
       true
     );
@@ -1068,10 +1244,16 @@ export function initWaterfallListeners() {
     document.addEventListener(
       'keydown',
       (e) => {
-        if (e.key === 'Enter') {
+        if (e.key === 'Enter' && !e.isComposing) {
           const active = document.activeElement;
-          if (active && (active.tagName === 'INPUT' || active.classList.contains('search-input'))) {
-            setTimeout(() => resetWaterfallForNewSearch(true), 100);
+          if (
+            active &&
+            active.matches &&
+            active.matches(
+              'input.search-input-el, input.search-input, .search-input-wrap input, .nav-search-input, input[type="search"], input[class*="search"]'
+            )
+          ) {
+            scheduleRouteSync('search-trigger', 250, false);
           }
         }
       },
@@ -1081,49 +1263,13 @@ export function initWaterfallListeners() {
     document.addEventListener(
       'click',
       (e) => {
-        const searchBtn = e.target.closest('.search-button, .search-btn, .nav-search-btn, button[class*="search"]');
+        const searchBtn =
+          e.target && e.target.closest ? e.target.closest('.search-button, .search-btn, .nav-search-btn') : null;
         if (searchBtn) {
-          setTimeout(() => resetWaterfallForNewSearch(true), 100);
+          scheduleRouteSync('search-trigger', 250, false);
         }
       },
       true
-    );
-
-    let scrollRafId = null;
-    window.addEventListener(
-      'scroll',
-      () => {
-        if (!state.isWaterfall) return;
-        if (!scrollRafId) {
-          scrollRafId = requestAnimationFrame(() => {
-            scrollRafId = null;
-            updateViewportPage();
-          });
-        }
-        if (state.isWaterfallPaused || state.isPaging || state.isAllLoaded) return;
-        checkAndTriggerPaging();
-      },
-      { passive: true }
-    );
-
-    let resizeTimer = null;
-    window.addEventListener(
-      'resize',
-      () => {
-        if (!state.isWaterfall) return;
-        if (resizeTimer) clearTimeout(resizeTimer);
-        resizeTimer = setTimeout(() => {
-          updateViewportPage();
-          const curLoader = document.getElementById('bili-waterfall-loader');
-          if (curLoader && curLoader.classList.contains('ended')) return;
-          updateDynamicMaxPage();
-          if (!state.isAllLoaded && state.currentRequestedPage >= state.maxWaterfallPage) {
-            state.isAllLoaded = true;
-            showEndedLoader();
-          }
-        }, 150);
-      },
-      { passive: true }
     );
   } catch {}
 }
