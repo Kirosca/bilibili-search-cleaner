@@ -2,9 +2,10 @@
 // @name         [Demo] B站观看历史进度条验证
 // @namespace    http://tampermonkey.net/
 // @version      0.2.0
-// @description  在 search.bilibili.com 下生效，验证获取 B 站观看记录的可行性、数据结构及封面进度条渲染效果
+// @description  仅在 search.bilibili.com 的 /all 和 /video 页生效，验证获取 B 站观看记录的可行性、数据结构及封面进度条渲染效果
 // @author       Kirosca
-// @match        https://search.bilibili.com/*
+// @match        https://search.bilibili.com/all*
+// @match        https://search.bilibili.com/video*
 // @icon         https://www.bilibili.com/favicon.ico
 // @grant        none
 // ==/UserScript==
@@ -13,6 +14,10 @@
     'use strict';
 
     if (window.self !== window.top) {
+        return;
+    }
+
+    if (!/^\/(all|video)\/?$/.test(window.location.pathname)) {
         return;
     }
 
