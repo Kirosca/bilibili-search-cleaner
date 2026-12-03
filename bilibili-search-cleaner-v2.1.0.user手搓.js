@@ -3996,6 +3996,26 @@
         return res.json();
     }
 
+    // 带退避重试的接口请求：无异常时零延时，遇到网络波动或限流时自动退避重试最多 2 次
+    async function fetchHistoryJsonWithRetry(apiUrl, maxRetries = 2) {
+        let attempt = 0;
+        while (true) {
+            try {
+                const res = await fetchHistoryJson(apiUrl);
+                if (!res || res.code !== 0) {
+                    throw new Error(`API code=${res?.code}`);
+                }
+                return res;
+            } catch (err) {
+                attempt++;
+                if (attempt > maxRetries || historyState.abortRequested) {
+                    throw err;
+                }
+                await historySleep(600 * attempt);
+            }
+        }
+    }
+
     // 打开或初始化 IndexedDB，并按账号索引建表
     function openHistoryDb() {
         if (historyState.dbPromise) return historyState.dbPromise;
@@ -4177,6 +4197,7 @@
         let max = meta.cursorMax || 0;
         let viewAt = meta.cursorViewAt || 0;
         let hasMore = true;
+        const pendingDbWrites = [];
 
         if (page > 0) {
             showCleanerToast(`⏳ 观看历史续抓中：第 ${page + 1} 页（已存 ${historyState.map.size} 条）`, true);
@@ -4184,68 +4205,72 @@
             showCleanerToast('⏳ 观看历史总量抓取中：第 1 页...', true);
         }
 
-        while (hasMore && isHistoryProgress && !historyState.abortRequested) {
-            const url = `https://api.bilibili.com/x/web-interface/history/cursor?ps=${HISTORY_PAGE_SIZE}&type=archive&max=${max}&view_at=${viewAt}`;
-            const res = await fetchHistoryJson(url);
-            if (!res || res.code !== 0) {
-                throw new Error(`API code=${res?.code}`);
-            }
+        try {
+            while (hasMore && isHistoryProgress && !historyState.abortRequested) {
+                const url = `https://api.bilibili.com/x/web-interface/history/cursor?ps=${HISTORY_PAGE_SIZE}&type=archive&max=${max}&view_at=${viewAt}`;
+                const res = await fetchHistoryJsonWithRetry(url);
 
-            const list = res.data?.list || [];
-            const cursor = res.data?.cursor;
-            const recordsToSave = [];
+                const list = res.data?.list || [];
+                const cursor = res.data?.cursor;
+                const recordsToSave = [];
 
-            for (const item of list) {
-                const rawBvid = item.history?.bvid;
-                if (!rawBvid) continue;
-                const bvidLower = rawBvid.toLowerCase();
-                if (!historyState.map.has(bvidLower)) {
-                    const entry = {
-                        progress: item.progress,
-                        duration: item.duration,
-                        view_at: item.view_at
-                    };
-                    historyState.map.set(bvidLower, entry);
-                    recordsToSave.push({
-                        key: `${mid}_${bvidLower}`,
-                        mid,
-                        bvid: bvidLower,
-                        ...entry
-                    });
+                for (const item of list) {
+                    const rawBvid = item.history?.bvid;
+                    if (!rawBvid) continue;
+                    const bvidLower = rawBvid.toLowerCase();
+                    if (!historyState.map.has(bvidLower)) {
+                        const entry = {
+                            progress: item.progress,
+                            duration: item.duration,
+                            view_at: item.view_at
+                        };
+                        historyState.map.set(bvidLower, entry);
+                        recordsToSave.push({
+                            key: `${mid}_${bvidLower}`,
+                            mid,
+                            bvid: bvidLower,
+                            ...entry
+                        });
+                    }
                 }
+
+                page++;
+                const reachedEnd = !cursor || cursor.max === 0 || list.length === 0 || (cursor.max === max && cursor.view_at === viewAt);
+                hasMore = !reachedEnd;
+
+                const nextMeta = {
+                    mid,
+                    status: reachedEnd ? 'completed' : 'fetching',
+                    page,
+                    cursorMax: reachedEnd ? 0 : cursor.max,
+                    cursorViewAt: reachedEnd ? 0 : cursor.view_at,
+                    initialTotalCount: reachedEnd ? historyState.map.size : 0, // 仅在首次总量抓取完成时记录初始总量
+                    totalCount: historyState.map.size,
+                    updatedAt: Date.now()
+                };
+
+                // 流水线并行：不阻塞等待本页写盘完成，直接发起下一页请求
+                pendingDbWrites.push(saveHistoryBatchToDb(mid, recordsToSave, nextMeta));
+                historyState.meta = nextMeta;
+
+                if (reachedEnd) {
+                    await Promise.all(pendingDbWrites);
+                    historyState.isCompleted = true;
+                    showCleanerToast(`✅ 历史总量抓取完成（共 ${nextMeta.initialTotalCount} 条）`);
+                    refreshAllHistoryProgress();
+                    break;
+                }
+
+                // 常驻刷新当前总量抓取进度（页数与累计去重条数）
+                showCleanerToast(`⏳ 观看历史总量抓取中：第 ${page} 页（已存 ${historyState.map.size} 条）`, true);
+
+                max = cursor.max;
+                viewAt = cursor.view_at;
             }
-
-            page++;
-            const reachedEnd = !cursor || cursor.max === 0 || list.length === 0 || (cursor.max === max && cursor.view_at === viewAt);
-            hasMore = !reachedEnd;
-
-            const nextMeta = {
-                mid,
-                status: reachedEnd ? 'completed' : 'fetching',
-                page,
-                cursorMax: reachedEnd ? 0 : cursor.max,
-                cursorViewAt: reachedEnd ? 0 : cursor.view_at,
-                initialTotalCount: reachedEnd ? historyState.map.size : 0, // 仅在首次总量抓取完成时记录初始总量
-                totalCount: historyState.map.size,
-                updatedAt: Date.now()
-            };
-
-            await saveHistoryBatchToDb(mid, recordsToSave, nextMeta);
-            historyState.meta = nextMeta;
-
-            if (reachedEnd) {
-                historyState.isCompleted = true;
-                showCleanerToast(`✅ 历史总量抓取完成（共 ${nextMeta.initialTotalCount} 条）`);
-                refreshAllHistoryProgress();
-                break;
+        } finally {
+            if (pendingDbWrites.length > 0) {
+                await Promise.allSettled(pendingDbWrites);
             }
-
-            // 常驻刷新当前总量抓取进度（页数与累计去重条数）
-            showCleanerToast(`⏳ 观看历史总量抓取中：第 ${page} 页（已存 ${historyState.map.size} 条）`, true);
-
-            max = cursor.max;
-            viewAt = cursor.view_at;
-            await historySleep(180);
         }
     }
 
@@ -4265,11 +4290,11 @@
             let duplicateCount = 0;
             let hasMore = true;
             let totalUpdated = 0;
+            const pendingDbWrites = [];
 
             while (hasMore && isHistoryProgress && !historyState.abortRequested) {
                 const url = `https://api.bilibili.com/x/web-interface/history/cursor?ps=${HISTORY_PAGE_SIZE}&type=archive&max=${max}&view_at=${viewAt}`;
-                const res = await fetchHistoryJson(url);
-                if (!res || res.code !== 0) break;
+                const res = await fetchHistoryJsonWithRetry(url);
 
                 const list = res.data?.list || [];
                 const cursor = res.data?.cursor;
@@ -4314,7 +4339,7 @@
                     totalCount: historyState.map.size,
                     updatedAt: Date.now()
                 };
-                await saveHistoryBatchToDb(mid, recordsToSave, nextMeta);
+                pendingDbWrites.push(saveHistoryBatchToDb(mid, recordsToSave, nextMeta));
                 historyState.meta = nextMeta;
 
                 if (reachedOverlap || !cursor || cursor.max === 0 || list.length === 0 || (cursor.max === max && cursor.view_at === viewAt)) {
@@ -4322,8 +4347,11 @@
                 } else {
                     max = cursor.max;
                     viewAt = cursor.view_at;
-                    await historySleep(180);
                 }
+            }
+
+            if (pendingDbWrites.length > 0) {
+                await Promise.all(pendingDbWrites);
             }
 
             if (totalUpdated > 0) {

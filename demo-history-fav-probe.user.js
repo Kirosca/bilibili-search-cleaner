@@ -94,14 +94,31 @@
 
         panel.innerHTML = `
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;border-bottom:1px solid #30363d;padding-bottom:6px;gap:8px;flex-wrap:wrap;">
-                <strong style="color:#58a6ff;font-size:13px;">[Demo] 观看历史探测面板</strong>
-                <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                    <button id="demo-btn-hist" style="cursor:pointer;background:#1f6feb;color:#fff;border:none;border-radius:4px;padding:3px 8px;font-size:11px;">获取历史记录</button>
+                <strong style="color:#58a6ff;font-size:13px;">[Demo] 观看历史提速探测面板</strong>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                    <label style="font-size:11px;color:#8b949e;">ps:
+                        <select id="demo-opt-ps" style="background:#161b22;color:#e6edf3;border:1px solid #30363d;border-radius:4px;padding:2px 4px;font-size:11px;">
+                            <option value="30">30</option>
+                            <option value="50">50</option>
+                            <option value="100" selected>100</option>
+                        </select>
+                    </label>
+                    <label style="font-size:11px;color:#8b949e;">延时:
+                        <select id="demo-opt-delay" style="background:#161b22;color:#e6edf3;border:1px solid #30363d;border-radius:4px;padding:2px 4px;font-size:11px;">
+                            <option value="0" selected>0ms</option>
+                            <option value="30">30ms</option>
+                            <option value="180">180ms</option>
+                        </select>
+                    </label>
+                    <label style="font-size:11px;color:#8b949e;display:flex;align-items:center;gap:3px;cursor:pointer;">
+                        <input id="demo-opt-idb" type="checkbox" checked>流水线写IDB
+                    </label>
+                    <button id="demo-btn-hist" style="cursor:pointer;background:#1f6feb;color:#fff;border:none;border-radius:4px;padding:3px 8px;font-size:11px;">开始测速抓取</button>
                     <button id="demo-btn-match" style="cursor:pointer;background:#238636;color:#fff;border:none;border-radius:4px;padding:3px 8px;font-size:11px;">刷新匹配</button>
                     <button id="demo-btn-close" style="cursor:pointer;background:#30363d;color:#e6edf3;border:none;border-radius:4px;padding:3px 8px;font-size:11px;">关闭</button>
                 </div>
             </div>
-            <div id="demo-probe-body" style="white-space:pre-wrap;word-break:break-all;">就绪：请点击上方【获取历史记录】手动触发。</div>
+            <div id="demo-probe-body" style="white-space:pre-wrap;word-break:break-all;">就绪：选择 ps / 延时 / 是否流水线写 IndexedDB 后，点击【开始测速抓取】。</div>
         `;
         document.body.appendChild(panel);
         panel.querySelector('#demo-btn-close').onclick = () => panel.remove();
@@ -201,13 +218,46 @@
         return true;
     }
 
-    async function fetchHistory(bodyEl, btn) {
+    let demoDbPromise = null;
+    function openDemoDb() {
+        if (demoDbPromise) return demoDbPromise;
+        demoDbPromise = new Promise((resolve, reject) => {
+            const req = indexedDB.open('bili_demo_probe_db', 1);
+            req.onupgradeneeded = (e) => {
+                const db = e.target.result;
+                if (!db.objectStoreNames.contains('items')) {
+                    db.createObjectStore('items', { keyPath: 'bvid' });
+                }
+            };
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => reject(req.error);
+        });
+        return demoDbPromise;
+    }
+
+    async function writeDemoBatchAsync(records) {
+        if (!records.length) return;
+        const db = await openDemoDb();
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction(['items'], 'readwrite');
+            const store = tx.objectStore('items');
+            for (const r of records) store.put(r);
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+        });
+    }
+
+    async function fetchHistory(bodyEl, btn, panel) {
         if (probeState.isFetchingHistory) {
             probeState.stopHistory = true;
             btn.disabled = true;
             btn.textContent = '正在停止...';
             return;
         }
+
+        const ps = Number(panel.querySelector('#demo-opt-ps')?.value || 30);
+        const delayMs = Number(panel.querySelector('#demo-opt-delay')?.value || 0);
+        const usePipelineIdb = Boolean(panel.querySelector('#demo-opt-idb')?.checked);
 
         probeState.isFetchingHistory = true;
         probeState.stopHistory = false;
@@ -216,11 +266,14 @@
         btn.style.background = '#da3633';
 
         const nextHistMap = new Map();
+        const pendingDbWrites = [];
         let historyRawSample = null;
+        let firstPageCount = null;
         let max = 0;
         let viewAt = 0;
         let historyPages = 0;
         let totalRawItems = 0;
+        let retryCount = 0;
         let hasMoreHistory = true;
         let stopReason = '';
         const t0 = performance.now();
@@ -230,40 +283,62 @@
             if (!ok) return;
 
             while (hasMoreHistory && !probeState.stopHistory) {
-                const histUrl = `https://api.bilibili.com/x/web-interface/history/cursor?ps=30&type=archive&max=${max}&view_at=${viewAt}`;
-                const histRes = await fetchJson(histUrl);
-                if (historyPages === 0) {
-                    console.log('[Demo] 历史记录第1页原始返回:', histRes);
+                const histUrl = `https://api.bilibili.com/x/web-interface/history/cursor?ps=${ps}&type=archive&max=${max}&view_at=${viewAt}`;
+                let histRes = null;
+                let attempt = 0;
+                while (attempt < 3) {
+                    try {
+                        histRes = await fetchJson(histUrl);
+                        if (histRes && histRes.code === 0) break;
+                        throw new Error(`API code=${histRes?.code}, msg=${histRes?.message}`);
+                    } catch (reqErr) {
+                        attempt++;
+                        if (attempt >= 3 || probeState.stopHistory) {
+                            throw reqErr;
+                        }
+                        retryCount++;
+                        await sleep(600 * attempt);
+                    }
                 }
-                if (histRes.code !== 0) {
-                    stopReason = `第 ${historyPages + 1} 页接口返回异常 (code=${histRes.code}, msg=${histRes.message})`;
-                    break;
+
+                if (historyPages === 0) {
+                    console.log(`[Demo] 历史记录第1页原始返回 (ps=${ps}):`, histRes);
                 }
                 const list = histRes.data?.list || [];
                 const cursor = histRes.data?.cursor;
+                if (firstPageCount === null) {
+                    firstPageCount = list.length;
+                }
                 if (!historyRawSample && list.length > 0) {
                     historyRawSample = list.slice(0, 2);
                 }
                 totalRawItems += list.length;
+                const batchRecords = [];
                 for (const item of list) {
                     const bvid = item.history?.bvid;
                     if (!bvid) continue;
                     const k = bvid.toLowerCase();
                     if (!nextHistMap.has(k)) {
-                        nextHistMap.set(k, {
+                        const entry = {
                             title: item.title,
                             progress: item.progress,
                             duration: item.duration,
                             view_at: item.view_at
-                        });
+                        };
+                        nextHistMap.set(k, entry);
+                        batchRecords.push({ bvid: k, ...entry });
                     }
+                }
+                if (usePipelineIdb && batchRecords.length > 0) {
+                    // 流水线并行：不 await 写盘完成，直接继续发下一页网络请求
+                    pendingDbWrites.push(writeDemoBatchAsync(batchRecords));
                 }
                 historyPages++;
 
                 const earliestText = viewAt > 0
                     ? new Date(viewAt * 1000).toLocaleString()
                     : (list.length > 0 ? new Date(list[list.length - 1].view_at * 1000).toLocaleString() : '-');
-                bodyEl.textContent = `⏳ 正在拉取全部历史记录：第 ${historyPages} 页，累计 ${totalRawItems} 条（去重 ${nextHistMap.size} 个）\n当前游标时间: ${earliestText}\n（可点击【停止拉取】随时中止并保留已获取数据）`;
+                bodyEl.textContent = `⏳ 测速抓取中 [ps=${ps}, delay=${delayMs}ms, IDB流水线=${usePipelineIdb ? '开' : '关'}]\n第 ${historyPages} 页，第1页实际返回 ${firstPageCount} 条，累计 ${totalRawItems} 条（去重 ${nextHistMap.size} 个，重试 ${retryCount} 次）\n当前游标时间: ${earliestText}`;
 
                 if (!cursor || cursor.max === 0 || list.length === 0) {
                     hasMoreHistory = false;
@@ -273,7 +348,9 @@
                 } else {
                     max = cursor.max;
                     viewAt = cursor.view_at;
-                    await sleep(180);
+                    if (delayMs > 0) {
+                        await sleep(delayMs);
+                    }
                 }
             }
 
@@ -281,18 +358,28 @@
                 stopReason = '用户手动停止';
             }
 
+            const tFlushStart = performance.now();
+            if (pendingDbWrites.length > 0) {
+                await Promise.all(pendingDbWrites);
+            }
+            const flushCost = Math.round(performance.now() - tFlushStart);
+
             probeState.historyMap = nextHistMap;
             probeState.histSample = historyRawSample;
             const cost = Math.round(performance.now() - t0);
+            const avgPageMs = historyPages > 0 ? Math.round(cost / historyPages) : 0;
             const reasonNote = stopReason ? `，停止原因: ${stopReason}` : '，已到达云端历史终点';
-            probeState.histSummary = `✅ 共拉取 ${historyPages} 页 / ${totalRawItems} 条（去重 ${nextHistMap.size} 个视频，耗时 ${cost}ms${reasonNote}）`;
+            probeState.histSummary = `✅ [ps=${ps}→实际首屏${firstPageCount}条, delay=${delayMs}ms, IDB流水线=${usePipelineIdb ? '开' : '关'}] 共 ${historyPages} 页 / ${totalRawItems} 条（去重 ${nextHistMap.size}，总耗时 ${cost}ms，均页 ${avgPageMs}ms，收尾落盘 ${flushCost}ms，重试 ${retryCount} 次${reasonNote}）`;
             renderPanelReport(bodyEl);
         } catch (err) {
+            if (pendingDbWrites.length > 0) {
+                try { await Promise.allSettled(pendingDbWrites); } catch (e) {}
+            }
             if (nextHistMap.size > 0) {
                 probeState.historyMap = nextHistMap;
                 probeState.histSample = historyRawSample;
             }
-            probeState.histSummary = `⚠️ 中途异常 (${err.message})，已保留前 ${historyPages} 页共 ${nextHistMap.size} 个视频`;
+            probeState.histSummary = `⚠️ 中途异常 (${err.message})，已保留前 ${historyPages} 页共 ${nextHistMap.size} 个视频（重试 ${retryCount} 次）`;
             renderPanelReport(bodyEl);
             console.error('[Demo] History Error:', err);
         } finally {
@@ -350,7 +437,7 @@
         const btnHist = panel.querySelector('#demo-btn-hist');
         const btnMatch = panel.querySelector('#demo-btn-match');
 
-        btnHist.onclick = () => fetchHistory(bodyEl, btnHist);
+        btnHist.onclick = () => fetchHistory(bodyEl, btnHist, panel);
         btnMatch.onclick = () => renderPanelReport(bodyEl, '🔄 已重新匹配当前页面 DOM');
         observeNewVideoCards(bodyEl);
     }
