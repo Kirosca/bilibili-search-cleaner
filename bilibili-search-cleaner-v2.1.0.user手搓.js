@@ -75,6 +75,7 @@
     let evalModeMenuId = null;
     let evalScoreMenuId = null;
     let historyProgressMenuId = null;
+    let historyRefetchMenuId = null;
 
     // 注册与更新油猴菜单命令
     function registerMenu() {
@@ -113,6 +114,10 @@
                 try { GM_unregisterMenuCommand(historyProgressMenuId); } catch (e) {}
                 historyProgressMenuId = null;
             }
+            if (historyRefetchMenuId !== null) {
+                try { GM_unregisterMenuCommand(historyRefetchMenuId); } catch (e) {}
+                historyRefetchMenuId = null;
+            }
         }
 
         const isAllEnabled = isSyntaxFilter && isFilterSticky && isDimmed && isWaterfall && isEvaluationBadge && isHistoryProgress;
@@ -150,6 +155,11 @@
 
         const historyProgressLabel = `📺 观看历史进度条: ${isHistoryProgress ? '✅ 已开启' : '❌ 已关闭'}`;
         historyProgressMenuId = GM_registerMenuCommand(historyProgressLabel, toggleHistoryProgress);
+
+        // 二级级联子菜单：仅在观看历史进度条开启时展示重新抓取入口
+        if (isHistoryProgress) {
+            historyRefetchMenuId = GM_registerMenuCommand('  └─ 🔄 重新抓取全部历史', refetchAllHistory);
+        }
     }
 
     // 切换搜索语法过滤状态并持久化配置（默认关闭；关闭后停止接口脱壳并保留广告剔除与品质筛选）
@@ -226,6 +236,7 @@
                 historyState.abortRequested = true;
             }
             document.querySelectorAll('.bili-cover-card__progress').forEach(el => el.remove());
+            showCleanerToast('📺 观看历史进度条：已关闭');
         } else if (typeof startOrResumeHistorySync === 'function') {
             historyState.abortRequested = false;
             startOrResumeHistorySync();
@@ -1377,7 +1388,7 @@
 
     // 8. 快捷键支持：'/' 快速聚焦搜索框；'Alt+Q' 切换搜索语法过滤并展示轻量 Toast
     let toastTimer = null;
-    function showCleanerToast(msg) {
+    function showCleanerToast(msg, persist = false) {
         if (!document.body) return;
         let toast = document.getElementById('bili-cleaner-toast');
         if (!toast) {
@@ -1386,12 +1397,19 @@
             document.body.appendChild(toast);
         }
         toast.textContent = msg;
-        void toast.offsetWidth;
-        toast.classList.add('show');
-        if (toastTimer) clearTimeout(toastTimer);
-        toastTimer = setTimeout(() => {
-            toast.classList.remove('show');
-        }, 1500);
+        if (!toast.classList.contains('show')) {
+            void toast.offsetWidth;
+            toast.classList.add('show');
+        }
+        if (toastTimer) {
+            clearTimeout(toastTimer);
+            toastTimer = null;
+        }
+        if (!persist) {
+            toastTimer = setTimeout(() => {
+                toast.classList.remove('show');
+            }, 1500);
+        }
     }
 
     // 获取当前页面中的搜索输入框元素
@@ -3942,29 +3960,30 @@
     // ==========================================
     // 观看历史记录持久化、断点续抓、切回增量同步与封面进度条渲染
     // ==========================================
-    const HISTORY_DB_NAME = 'bili_search_cleaner_db';
-    const HISTORY_DB_VERSION = 1;
-    const HISTORY_STORE_ITEMS = 'history_items';
-    const HISTORY_STORE_META = 'history_meta';
-    const HISTORY_PAGE_SIZE = 30;
-    const HISTORY_DUPLICATE_LIMIT = 3;
-    const HISTORY_INCREMENTAL_COOLDOWN_MS = 10000;
+    const HISTORY_DB_NAME = 'bili_search_cleaner_db';     // IndexedDB 数据库名
+    const HISTORY_DB_VERSION = 1;                         // IndexedDB 数据库版本号
+    const HISTORY_STORE_ITEMS = 'history_items';          // 历史视频明细表（主键 `${mid}_${bvid}`）
+    const HISTORY_STORE_META = 'history_meta';            // 同步元数据表（主键 `mid`，保存抓取状态与断点游标）
+    const HISTORY_PAGE_SIZE = 30;                         // 单次历史接口分页大小
+    const HISTORY_DUPLICATE_LIMIT = 3;                    // 增量同步允许命中的重复视频阈值（超过 3 个即停抓）
 
+    // 历史模块运行时内存状态
     const historyState = {
-        dbPromise: null,
-        mid: null,
-        map: new Map(),
-        meta: null,
-        isCompleted: false,
-        isSyncing: false,
-        abortRequested: false,
-        lastIncrementalAt: 0
+        dbPromise: null,       // IndexedDB 连接 Promise 缓存
+        mid: null,             // 当前登录用户的 B 站 UID（用于多账号数据隔离）
+        map: new Map(),        // 内存索引：bvid(小写) -> { progress, duration, view_at }
+        meta: null,            // 当前账号的持久化同步元数据
+        isCompleted: false,    // 总量抓取是否已完成（仅完成后才渲染进度条与启用切回增量同步）
+        isSyncing: false,      // 并发锁：防止同时触发多个全量或增量抓取任务
+        abortRequested: false  // 中止标志：用户关闭菜单开关时立即中断翻页循环
     };
 
+    // 异步延时辅助函数，用于分页请求间限速节流
     function historySleep(ms) {
         return new Promise(resolve => setTimeout(resolve, ms));
     }
 
+    // 使用原生 originFetch 携带登录 Cookie 请求 B 站接口，绕开搜索页 fetch 劫持包装
     async function fetchHistoryJson(apiUrl) {
         const res = await originFetch.call(targetWindow, apiUrl, {
             method: 'GET',
@@ -3977,6 +3996,7 @@
         return res.json();
     }
 
+    // 打开或初始化 IndexedDB，并按账号索引建表
     function openHistoryDb() {
         if (historyState.dbPromise) return historyState.dbPromise;
         historyState.dbPromise = new Promise((resolve, reject) => {
@@ -4001,6 +4021,7 @@
         return historyState.dbPromise;
     }
 
+    // 从 IndexedDB 读取指定 mid 的元数据与全部历史记录，用于启动恢复
     async function loadHistoryFromDb(mid) {
         const db = await openHistoryDb();
         return new Promise((resolve, reject) => {
@@ -4022,6 +4043,7 @@
         });
     }
 
+    // 单事务原子写入本页历史记录与最新断点/总量元数据，确保刷新或关闭后状态不撕裂
     async function saveHistoryBatchToDb(mid, records, nextMeta) {
         const db = await openHistoryDb();
         return new Promise((resolve, reject) => {
@@ -4038,6 +4060,27 @@
         });
     }
 
+    // 清空指定账号在 IndexedDB 中的历史明细与同步元数据，用于手动触发全量重抓
+    async function clearHistoryForMid(mid) {
+        const db = await openHistoryDb();
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction([HISTORY_STORE_ITEMS, HISTORY_STORE_META], 'readwrite');
+            tx.objectStore(HISTORY_STORE_META).delete(mid);
+            const index = tx.objectStore(HISTORY_STORE_ITEMS).index('by_mid');
+            const cursorReq = index.openKeyCursor(IDBKeyRange.only(mid));
+            cursorReq.onsuccess = (event) => {
+                const cursor = event.target.result;
+                if (cursor) {
+                    tx.objectStore(HISTORY_STORE_ITEMS).delete(cursor.primaryKey);
+                    cursor.continue();
+                }
+            };
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error || new Error('IndexedDB clear failed'));
+        });
+    }
+
+    // 解析当前登录账号 UID（未登录时直接返回 null，避免无意义请求）
     async function resolveHistoryMid() {
         if (historyState.mid) return historyState.mid;
         if (typeof document !== 'undefined' && document.cookie && !document.cookie.includes('DedeUserID=')) {
@@ -4053,6 +4096,7 @@
         return null;
     }
 
+    // 在单张视频卡片封面底部挂载或原地更新观看进度条（仅总量抓取完成后生效）
     function renderHistoryProgress(card, bvid) {
         if (!card || !bvid) return;
         const removeExisting = () => {
@@ -4076,6 +4120,7 @@
         const progressHost = mask || cover;
         if (!progressHost) return;
 
+        // progress === -1 表示 B 站接口标记的“已看完”
         const pctValue = histItem.progress === -1
             ? '100%'
             : (histItem.duration > 0
@@ -4097,6 +4142,7 @@
         }
     }
 
+    // 全量扫描当前页面中的视频卡片并补刷历史进度条（用于总量完成及增量同步后）
     function refreshAllHistoryProgress() {
         if (!isHistoryProgress || !historyState.isCompleted) return;
         const cards = document.querySelectorAll('.video-list-item, div[class*="col_"], .bili-video-card');
@@ -4114,6 +4160,7 @@
         });
     }
 
+    // 首次全量抓取与断点续抓：每抓一页实时落盘，到达云端终点后标记完成并触发卡片匹配
     async function runFullHistoryFetch(mid) {
         const meta = historyState.meta || {
             mid,
@@ -4132,9 +4179,9 @@
         let hasMore = true;
 
         if (page > 0) {
-            showCleanerToast(`⏳ 从第 ${page + 1} 页继续抓取观看历史...`);
+            showCleanerToast(`⏳ 观看历史续抓中：第 ${page + 1} 页（已存 ${historyState.map.size} 条）`, true);
         } else {
-            showCleanerToast('⏳ 开始抓取全部观看历史...');
+            showCleanerToast('⏳ 观看历史总量抓取中：第 1 页...', true);
         }
 
         while (hasMore && isHistoryProgress && !historyState.abortRequested) {
@@ -4178,7 +4225,7 @@
                 page,
                 cursorMax: reachedEnd ? 0 : cursor.max,
                 cursorViewAt: reachedEnd ? 0 : cursor.view_at,
-                initialTotalCount: reachedEnd ? historyState.map.size : 0,
+                initialTotalCount: reachedEnd ? historyState.map.size : 0, // 仅在首次总量抓取完成时记录初始总量
                 totalCount: historyState.map.size,
                 updatedAt: Date.now()
             };
@@ -4193,20 +4240,21 @@
                 break;
             }
 
+            // 常驻刷新当前总量抓取进度（页数与累计去重条数）
+            showCleanerToast(`⏳ 观看历史总量抓取中：第 ${page} 页（已存 ${historyState.map.size} 条）`, true);
+
             max = cursor.max;
             viewAt = cursor.view_at;
             await historySleep(180);
         }
     }
 
+    // 切回标签页时的增量同步：从第 1 页抓取并更新进度，累计超过 3 个重复即停止，否则抓至与总量接壤
     async function runIncrementalHistorySync() {
         if (!isHistoryProgress || !isVideoSearchPath() || !historyState.isCompleted) return;
         if (historyState.isSyncing || historyState.abortRequested) return;
-        const now = Date.now();
-        if (now - historyState.lastIncrementalAt < HISTORY_INCREMENTAL_COOLDOWN_MS) return;
 
         historyState.isSyncing = true;
-        historyState.lastIncrementalAt = now;
 
         try {
             const mid = await resolveHistoryMid();
@@ -4241,6 +4289,7 @@
                     if (historyState.map.has(bvidLower)) {
                         duplicateCount++;
                     }
+                    // 无论是否已存在，均用最新观看进度覆盖内存与持久化记录
                     historyState.map.set(bvidLower, entry);
                     recordsToSave.push({
                         key: `${mid}_${bvidLower}`,
@@ -4249,6 +4298,7 @@
                         ...entry
                     });
 
+                    // 超过 3 个重复记录（第 4 个重复）即视为已与总量接壤，停止翻页
                     if (duplicateCount > HISTORY_DUPLICATE_LIMIT) {
                         reachedOverlap = true;
                         break;
@@ -4286,6 +4336,7 @@
         }
     }
 
+    // 入口调度：加载本地缓存，已完成则直接渲染，未完成则执行首次全量抓取或断点续抓
     async function startOrResumeHistorySync() {
         if (!isHistoryProgress || !isVideoSearchPath() || historyState.isSyncing) return;
         historyState.isSyncing = true;
@@ -4317,17 +4368,54 @@
             await runFullHistoryFetch(mid);
         } catch (e) {
             console.warn('[Bilibili 搜索净化] 观看历史同步失败:', e);
+            if (!historyState.isCompleted) {
+                showCleanerToast('⚠️ 观看历史抓取中断，下次打开将从断点续抓');
+            }
         } finally {
             historyState.isSyncing = false;
         }
     }
 
+    // 手动触发重新抓取：中断当前任务、清空当前账号本地缓存并从第 1 页重新全量抓取
+    async function refetchAllHistory() {
+        if (!isHistoryProgress || !isVideoSearchPath()) {
+            showCleanerToast('⚠️ 请在视频搜索页开启观看历史进度条后重试');
+            return;
+        }
+
+        if (historyState.isSyncing) {
+            historyState.abortRequested = true;
+            for (let i = 0; i < 20 && historyState.isSyncing; i++) {
+                await historySleep(100);
+            }
+        }
+
+        try {
+            const mid = await resolveHistoryMid();
+            if (!mid) {
+                showCleanerToast('⚠️ 未检测到登录账号，无法抓取观看历史');
+                return;
+            }
+            historyState.map.clear();
+            historyState.meta = null;
+            historyState.isCompleted = false;
+            document.querySelectorAll('.bili-cover-card__progress').forEach(el => el.remove());
+            await clearHistoryForMid(mid);
+            await startOrResumeHistorySync();
+        } catch (e) {
+            console.warn('[Bilibili 搜索净化] 重新抓取观看历史失败:', e);
+            showCleanerToast('⚠️ 重新抓取失败，请稍后重试');
+        }
+    }
+
+    // 监听标签页切回事件，每次重新可见时触发增量同步（仅在总量抓取完成后生效）
     document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible') {
             runIncrementalHistorySync();
         }
     });
 
+    // 等待 DOM 就绪后启动历史同步，避免阻塞 @run-at document-start 阶段的首屏脚本初始化
     if (document.readyState === 'loading') {
         window.addEventListener('DOMContentLoaded', () => {
             startOrResumeHistorySync();
