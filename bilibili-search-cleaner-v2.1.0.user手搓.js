@@ -54,6 +54,7 @@
     let isEvaluationBadge = localStorage.getItem('bili_cleaner_eval_badge') !== 'false';
     let isEvalFullMode = localStorage.getItem('bili_cleaner_eval_full_mode') !== 'false';
     let isEvalScoreEnabled = localStorage.getItem('bili_cleaner_eval_score') !== 'false';
+    let isHistoryProgress = localStorage.getItem('bili_cleaner_history_progress') !== 'false';
     let isSyntaxFilter = localStorage.getItem('bili_cleaner_syntax_filter') === 'true';
     // 选中的品质标签筛选集合（多选，空集合代表全部/不限）
     let activeQualityFilters = new Set();
@@ -73,6 +74,7 @@
     let evalBadgeMenuId = null;
     let evalModeMenuId = null;
     let evalScoreMenuId = null;
+    let historyProgressMenuId = null;
 
     // 注册与更新油猴菜单命令
     function registerMenu() {
@@ -107,10 +109,14 @@
                 try { GM_unregisterMenuCommand(evalScoreMenuId); } catch (e) {}
                 evalScoreMenuId = null;
             }
+            if (historyProgressMenuId !== null) {
+                try { GM_unregisterMenuCommand(historyProgressMenuId); } catch (e) {}
+                historyProgressMenuId = null;
+            }
         }
 
-        const isAllEnabled = isSyntaxFilter && isFilterSticky && isDimmed && isWaterfall && isEvaluationBadge;
-        const isAllDisabled = !isSyntaxFilter && !isFilterSticky && !isDimmed && !isWaterfall && !isEvaluationBadge;
+        const isAllEnabled = isSyntaxFilter && isFilterSticky && isDimmed && isWaterfall && isEvaluationBadge && isHistoryProgress;
+        const isAllDisabled = !isSyntaxFilter && !isFilterSticky && !isDimmed && !isWaterfall && !isEvaluationBadge && !isHistoryProgress;
         const toggleAllStatus = isAllEnabled ? '✅ 已开启' : (isAllDisabled ? '❌ 已关闭' : '🌓 部分开启');
         const toggleAllLabel = `⚡ 一键全开/全关: ${toggleAllStatus}`;
         toggleAllMenuId = GM_registerMenuCommand(toggleAllLabel, toggleAllFeatures);
@@ -141,6 +147,9 @@
             const evalScoreLabel = `  └─ 封面显性评分: ${isEvalScoreEnabled ? '✅ 已开启' : '❌ 已关闭'}`;
             evalScoreMenuId = GM_registerMenuCommand(evalScoreLabel, toggleEvalScore);
         }
+
+        const historyProgressLabel = `📺 观看历史进度条: ${isHistoryProgress ? '✅ 已开启' : '❌ 已关闭'}`;
+        historyProgressMenuId = GM_registerMenuCommand(historyProgressLabel, toggleHistoryProgress);
     }
 
     // 切换搜索语法过滤状态并持久化配置（默认关闭；关闭后停止接口脱壳并保留广告剔除与品质筛选）
@@ -157,7 +166,7 @@
 
     // 一键全开 / 全关所有功能（严格按顺序依次调用现有菜单方法，最后开关【无缝瀑布流】）
     function toggleAllFeatures() {
-        const isAllEnabled = isSyntaxFilter && isFilterSticky && isDimmed && isWaterfall && isEvaluationBadge;
+        const isAllEnabled = isSyntaxFilter && isFilterSticky && isDimmed && isWaterfall && isEvaluationBadge && isHistoryProgress;
         const targetState = !isAllEnabled;
 
         // 0. 搜索语法过滤
@@ -180,7 +189,12 @@
             toggleEvaluationBadge();
         }
 
-        // 4. 最后开关【无缝瀑布流】（以安全处理可能的页面重载或路由复位）
+        // 4. 观看历史进度条
+        if (isHistoryProgress !== targetState) {
+            toggleHistoryProgress();
+        }
+
+        // 5. 最后开关【无缝瀑布流】（以安全处理可能的页面重载或路由复位）
         if (isWaterfall !== targetState) {
             toggleWaterfall();
         } else {
@@ -199,6 +213,23 @@
             delete card.dataset.purifiedQuery;
         });
         filterDOMElements();
+    }
+
+    // 切换观看历史进度条开关并持久化配置（默认开启）
+    function toggleHistoryProgress() {
+        isHistoryProgress = !isHistoryProgress;
+        localStorage.setItem('bili_cleaner_history_progress', String(isHistoryProgress));
+        registerMenu();
+
+        if (!isHistoryProgress) {
+            if (typeof historyState !== 'undefined') {
+                historyState.abortRequested = true;
+            }
+            document.querySelectorAll('.bili-cover-card__progress').forEach(el => el.remove());
+        } else if (typeof startOrResumeHistorySync === 'function') {
+            historyState.abortRequested = false;
+            startOrResumeHistorySync();
+        }
     }
 
     // 切换视频评价体系显示状态并持久化配置（默认开启）
@@ -749,6 +780,31 @@
         #bili-waterfall-badge.paused svg {
             filter: grayscale(0.6) opacity(0.7);
         }
+        /* 观看历史封面底部进度条 */
+        .bili-video-card .bili-video-card__mask {
+            overflow: hidden;
+            border-radius: 6px;
+        }
+        .bili-cover-card__progress {
+            position: absolute;
+            bottom: 0;
+            left: 0;
+            right: 0;
+            z-index: 50;
+            height: 3px;
+            pointer-events: none;
+            background-color: rgba(0, 0, 0, .5);
+            transition: opacity .2s linear .2s;
+        }
+        .bili-cover-card__progress::after {
+            content: "";
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: var(--bili-cover-card-progress-value, 0%);
+            height: 100%;
+            background-color: var(--brand_pink, #ff6699);
+        }
     `;
     (document.head || document.documentElement).appendChild(styleElement);
  
@@ -1192,6 +1248,7 @@
                         quadrant = getQualityQuadrant(stat, metrics, evalCtx);
                     }
                     renderBadgeColumn(coverEl, stat, quadrant, metrics, evalCtx);
+                    renderHistoryProgress(card, id);
                 } else if (isLiveCard || isCheeseCard) {
                     hasFullStat = true;
                     if (coverEl) {
@@ -1262,7 +1319,7 @@
         if (!node || node.nodeType !== 1) return false;
         if (node.id === 'bili-cleaner-toast' || node.id === 'bili-waterfall-badge' || node.id === 'bili-waterfall-loader') return true;
         const cl = node.classList;
-        return Boolean(cl && (cl.contains('bili-cleaner-badge-col') || cl.contains('bili-cleaner-quality-filter-row')));
+        return Boolean(cl && (cl.contains('bili-cleaner-badge-col') || cl.contains('bili-cleaner-quality-filter-row') || cl.contains('bili-cover-card__progress')));
     }
 
     const observer = new MutationObserver((mutations) => {
@@ -3880,6 +3937,403 @@
         `;
         const newPill = badgeCol.querySelector('.bili-cleaner-badge-pill');
         if (newPill) newPill.title = tip;
+    }
+
+    // ==========================================
+    // 观看历史记录持久化、断点续抓、切回增量同步与封面进度条渲染
+    // ==========================================
+    const HISTORY_DB_NAME = 'bili_search_cleaner_db';
+    const HISTORY_DB_VERSION = 1;
+    const HISTORY_STORE_ITEMS = 'history_items';
+    const HISTORY_STORE_META = 'history_meta';
+    const HISTORY_PAGE_SIZE = 30;
+    const HISTORY_DUPLICATE_LIMIT = 3;
+    const HISTORY_INCREMENTAL_COOLDOWN_MS = 10000;
+
+    const historyState = {
+        dbPromise: null,
+        mid: null,
+        map: new Map(),
+        meta: null,
+        isCompleted: false,
+        isSyncing: false,
+        abortRequested: false,
+        lastIncrementalAt: 0
+    };
+
+    function historySleep(ms) {
+        return new Promise(resolve => setTimeout(resolve, ms));
+    }
+
+    async function fetchHistoryJson(apiUrl) {
+        const res = await originFetch.call(targetWindow, apiUrl, {
+            method: 'GET',
+            credentials: 'include',
+            headers: { Accept: 'application/json' }
+        });
+        if (!res.ok) {
+            throw new Error(`HTTP ${res.status}`);
+        }
+        return res.json();
+    }
+
+    function openHistoryDb() {
+        if (historyState.dbPromise) return historyState.dbPromise;
+        historyState.dbPromise = new Promise((resolve, reject) => {
+            if (typeof indexedDB === 'undefined') {
+                reject(new Error('IndexedDB unavailable'));
+                return;
+            }
+            const req = indexedDB.open(HISTORY_DB_NAME, HISTORY_DB_VERSION);
+            req.onupgradeneeded = (event) => {
+                const db = event.target.result;
+                if (!db.objectStoreNames.contains(HISTORY_STORE_ITEMS)) {
+                    const itemStore = db.createObjectStore(HISTORY_STORE_ITEMS, { keyPath: 'key' });
+                    itemStore.createIndex('by_mid', 'mid', { unique: false });
+                }
+                if (!db.objectStoreNames.contains(HISTORY_STORE_META)) {
+                    db.createObjectStore(HISTORY_STORE_META, { keyPath: 'mid' });
+                }
+            };
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => reject(req.error || new Error('IndexedDB open failed'));
+        });
+        return historyState.dbPromise;
+    }
+
+    async function loadHistoryFromDb(mid) {
+        const db = await openHistoryDb();
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction([HISTORY_STORE_META, HISTORY_STORE_ITEMS], 'readonly');
+            const metaReq = tx.objectStore(HISTORY_STORE_META).get(mid);
+            const itemsReq = tx.objectStore(HISTORY_STORE_ITEMS).index('by_mid').getAll(IDBKeyRange.only(mid));
+
+            let metaResult = null;
+            let itemsResult = [];
+
+            metaReq.onsuccess = () => {
+                metaResult = metaReq.result || null;
+            };
+            itemsReq.onsuccess = () => {
+                itemsResult = Array.isArray(itemsReq.result) ? itemsReq.result : [];
+            };
+            tx.oncomplete = () => resolve({ meta: metaResult, items: itemsResult });
+            tx.onerror = () => reject(tx.error || new Error('IndexedDB read failed'));
+        });
+    }
+
+    async function saveHistoryBatchToDb(mid, records, nextMeta) {
+        const db = await openHistoryDb();
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction([HISTORY_STORE_ITEMS, HISTORY_STORE_META], 'readwrite');
+            const itemStore = tx.objectStore(HISTORY_STORE_ITEMS);
+            for (const rec of records) {
+                itemStore.put(rec);
+            }
+            if (nextMeta) {
+                tx.objectStore(HISTORY_STORE_META).put({ ...nextMeta, mid });
+            }
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error || new Error('IndexedDB write failed'));
+        });
+    }
+
+    async function resolveHistoryMid() {
+        if (historyState.mid) return historyState.mid;
+        if (typeof document !== 'undefined' && document.cookie && !document.cookie.includes('DedeUserID=')) {
+            return null;
+        }
+        try {
+            const navRes = await fetchHistoryJson('https://api.bilibili.com/x/web-interface/nav');
+            if (navRes && navRes.code === 0 && navRes.data?.isLogin && navRes.data?.mid) {
+                historyState.mid = Number(navRes.data.mid);
+                return historyState.mid;
+            }
+        } catch (e) {}
+        return null;
+    }
+
+    function renderHistoryProgress(card, bvid) {
+        if (!card || !bvid) return;
+        const removeExisting = () => {
+            const oldBar = card.querySelector('.bili-cover-card__progress');
+            if (oldBar) oldBar.remove();
+        };
+
+        if (!isHistoryProgress || !historyState.isCompleted) {
+            removeExisting();
+            return;
+        }
+
+        const histItem = historyState.map.get(bvid.toLowerCase());
+        if (!histItem) {
+            removeExisting();
+            return;
+        }
+
+        const mask = card.querySelector('.bili-video-card__mask');
+        const cover = card.querySelector('.bili-video-card__cover, .v-img');
+        const progressHost = mask || cover;
+        if (!progressHost) return;
+
+        const pctValue = histItem.progress === -1
+            ? '100%'
+            : (histItem.duration > 0
+                ? `${Math.min(100, Math.max(0, (histItem.progress / histItem.duration) * 100)).toFixed(1)}%`
+                : (histItem.progress > 0 ? '100%' : '0%'));
+
+        if (getComputedStyle(progressHost).position === 'static') {
+            progressHost.style.position = 'relative';
+        }
+
+        let progressBar = progressHost.querySelector(':scope > .bili-cover-card__progress');
+        if (!progressBar) {
+            progressBar = document.createElement('div');
+            progressBar.className = 'bili-cover-card__progress';
+            progressHost.appendChild(progressBar);
+        }
+        if (progressBar.style.getPropertyValue('--bili-cover-card-progress-value') !== pctValue) {
+            progressBar.style.setProperty('--bili-cover-card-progress-value', pctValue);
+        }
+    }
+
+    function refreshAllHistoryProgress() {
+        if (!isHistoryProgress || !historyState.isCompleted) return;
+        const cards = document.querySelectorAll('.video-list-item, div[class*="col_"], .bili-video-card');
+        const seen = new Set();
+        cards.forEach(el => {
+            const card = el.closest('[class*="col_"], .video-list-item') || el;
+            if (seen.has(card)) return;
+            seen.add(card);
+            if (card.dataset.isLive === '1') return;
+            const linkEl = card.querySelector('a[href*="/video/"]');
+            if (!linkEl) return;
+            const match = (linkEl.href || '').match(/\/video\/(BV[0-9A-Za-z]+)/i);
+            if (!match) return;
+            renderHistoryProgress(card, match[1]);
+        });
+    }
+
+    async function runFullHistoryFetch(mid) {
+        const meta = historyState.meta || {
+            mid,
+            status: 'idle',
+            page: 0,
+            cursorMax: 0,
+            cursorViewAt: 0,
+            initialTotalCount: 0,
+            totalCount: historyState.map.size,
+            updatedAt: 0
+        };
+
+        let page = meta.page || 0;
+        let max = meta.cursorMax || 0;
+        let viewAt = meta.cursorViewAt || 0;
+        let hasMore = true;
+
+        if (page > 0) {
+            showCleanerToast(`⏳ 从第 ${page + 1} 页继续抓取观看历史...`);
+        } else {
+            showCleanerToast('⏳ 开始抓取全部观看历史...');
+        }
+
+        while (hasMore && isHistoryProgress && !historyState.abortRequested) {
+            const url = `https://api.bilibili.com/x/web-interface/history/cursor?ps=${HISTORY_PAGE_SIZE}&type=archive&max=${max}&view_at=${viewAt}`;
+            const res = await fetchHistoryJson(url);
+            if (!res || res.code !== 0) {
+                throw new Error(`API code=${res?.code}`);
+            }
+
+            const list = res.data?.list || [];
+            const cursor = res.data?.cursor;
+            const recordsToSave = [];
+
+            for (const item of list) {
+                const rawBvid = item.history?.bvid;
+                if (!rawBvid) continue;
+                const bvidLower = rawBvid.toLowerCase();
+                if (!historyState.map.has(bvidLower)) {
+                    const entry = {
+                        progress: item.progress,
+                        duration: item.duration,
+                        view_at: item.view_at
+                    };
+                    historyState.map.set(bvidLower, entry);
+                    recordsToSave.push({
+                        key: `${mid}_${bvidLower}`,
+                        mid,
+                        bvid: bvidLower,
+                        ...entry
+                    });
+                }
+            }
+
+            page++;
+            const reachedEnd = !cursor || cursor.max === 0 || list.length === 0 || (cursor.max === max && cursor.view_at === viewAt);
+            hasMore = !reachedEnd;
+
+            const nextMeta = {
+                mid,
+                status: reachedEnd ? 'completed' : 'fetching',
+                page,
+                cursorMax: reachedEnd ? 0 : cursor.max,
+                cursorViewAt: reachedEnd ? 0 : cursor.view_at,
+                initialTotalCount: reachedEnd ? historyState.map.size : 0,
+                totalCount: historyState.map.size,
+                updatedAt: Date.now()
+            };
+
+            await saveHistoryBatchToDb(mid, recordsToSave, nextMeta);
+            historyState.meta = nextMeta;
+
+            if (reachedEnd) {
+                historyState.isCompleted = true;
+                showCleanerToast(`✅ 历史总量抓取完成（共 ${nextMeta.initialTotalCount} 条）`);
+                refreshAllHistoryProgress();
+                break;
+            }
+
+            max = cursor.max;
+            viewAt = cursor.view_at;
+            await historySleep(180);
+        }
+    }
+
+    async function runIncrementalHistorySync() {
+        if (!isHistoryProgress || !isVideoSearchPath() || !historyState.isCompleted) return;
+        if (historyState.isSyncing || historyState.abortRequested) return;
+        const now = Date.now();
+        if (now - historyState.lastIncrementalAt < HISTORY_INCREMENTAL_COOLDOWN_MS) return;
+
+        historyState.isSyncing = true;
+        historyState.lastIncrementalAt = now;
+
+        try {
+            const mid = await resolveHistoryMid();
+            if (!mid || !historyState.isCompleted) return;
+
+            let max = 0;
+            let viewAt = 0;
+            let duplicateCount = 0;
+            let hasMore = true;
+            let totalUpdated = 0;
+
+            while (hasMore && isHistoryProgress && !historyState.abortRequested) {
+                const url = `https://api.bilibili.com/x/web-interface/history/cursor?ps=${HISTORY_PAGE_SIZE}&type=archive&max=${max}&view_at=${viewAt}`;
+                const res = await fetchHistoryJson(url);
+                if (!res || res.code !== 0) break;
+
+                const list = res.data?.list || [];
+                const cursor = res.data?.cursor;
+                const recordsToSave = [];
+                let reachedOverlap = false;
+
+                for (const item of list) {
+                    const rawBvid = item.history?.bvid;
+                    if (!rawBvid) continue;
+                    const bvidLower = rawBvid.toLowerCase();
+                    const entry = {
+                        progress: item.progress,
+                        duration: item.duration,
+                        view_at: item.view_at
+                    };
+
+                    if (historyState.map.has(bvidLower)) {
+                        duplicateCount++;
+                    }
+                    historyState.map.set(bvidLower, entry);
+                    recordsToSave.push({
+                        key: `${mid}_${bvidLower}`,
+                        mid,
+                        bvid: bvidLower,
+                        ...entry
+                    });
+
+                    if (duplicateCount > HISTORY_DUPLICATE_LIMIT) {
+                        reachedOverlap = true;
+                        break;
+                    }
+                }
+
+                totalUpdated += recordsToSave.length;
+                const prevMeta = historyState.meta || { mid, initialTotalCount: historyState.map.size };
+                const nextMeta = {
+                    ...prevMeta,
+                    mid,
+                    status: 'completed',
+                    totalCount: historyState.map.size,
+                    updatedAt: Date.now()
+                };
+                await saveHistoryBatchToDb(mid, recordsToSave, nextMeta);
+                historyState.meta = nextMeta;
+
+                if (reachedOverlap || !cursor || cursor.max === 0 || list.length === 0 || (cursor.max === max && cursor.view_at === viewAt)) {
+                    hasMore = false;
+                } else {
+                    max = cursor.max;
+                    viewAt = cursor.view_at;
+                    await historySleep(180);
+                }
+            }
+
+            if (totalUpdated > 0) {
+                refreshAllHistoryProgress();
+            }
+        } catch (e) {
+            console.warn('[Bilibili 搜索净化] 增量同步观看历史异常:', e);
+        } finally {
+            historyState.isSyncing = false;
+        }
+    }
+
+    async function startOrResumeHistorySync() {
+        if (!isHistoryProgress || !isVideoSearchPath() || historyState.isSyncing) return;
+        historyState.isSyncing = true;
+        historyState.abortRequested = false;
+
+        try {
+            const mid = await resolveHistoryMid();
+            if (!mid) return;
+
+            const { meta, items } = await loadHistoryFromDb(mid);
+            historyState.map.clear();
+            for (const item of items) {
+                if (!item.bvid) continue;
+                historyState.map.set(item.bvid, {
+                    progress: item.progress,
+                    duration: item.duration,
+                    view_at: item.view_at
+                });
+            }
+            historyState.meta = meta;
+
+            if (meta && meta.status === 'completed') {
+                historyState.isCompleted = true;
+                refreshAllHistoryProgress();
+                return;
+            }
+
+            historyState.isCompleted = false;
+            await runFullHistoryFetch(mid);
+        } catch (e) {
+            console.warn('[Bilibili 搜索净化] 观看历史同步失败:', e);
+        } finally {
+            historyState.isSyncing = false;
+        }
+    }
+
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+            runIncrementalHistorySync();
+        }
+    });
+
+    if (document.readyState === 'loading') {
+        window.addEventListener('DOMContentLoaded', () => {
+            startOrResumeHistorySync();
+        }, { once: true });
+    } else {
+        startOrResumeHistorySync();
     }
 
     console.log('[Bilibili 搜索净化] 3.1.1 已启动。');
