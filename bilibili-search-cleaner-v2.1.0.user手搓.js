@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 去掉搜索无关视频
 // @namespace    http://tampermonkey.net/
-// @version      3.1.1
+// @version      3.1.2
 // @description  【🏆B站严选】去掉搜索无关视频/12维视频品质分类/自动翻页：1.支持用【标题、-标题排除、#标签和@UP主】筛选视频 2.视频品质（神作/干货/宝藏/避坑等） 3.无缝瀑布流与筛选常驻（支持简繁）。
 // @author       Kirosca
 // @match        *://search.bilibili.com/*
@@ -54,7 +54,7 @@
     let isEvaluationBadge = localStorage.getItem('bili_cleaner_eval_badge') !== 'false';
     let isEvalFullMode = localStorage.getItem('bili_cleaner_eval_full_mode') !== 'false';
     let isEvalScoreEnabled = localStorage.getItem('bili_cleaner_eval_score') !== 'false';
-    let isHistoryProgress = localStorage.getItem('bili_cleaner_history_progress') !== 'false';
+    let isHistoryProgress = localStorage.getItem('bili_cleaner_history_progress') === 'true';
     let isSyntaxFilter = localStorage.getItem('bili_cleaner_syntax_filter') === 'true';
     // 选中的品质标签筛选集合（多选，空集合代表全部/不限）
     let activeQualityFilters = new Set();
@@ -215,7 +215,7 @@
         filterDOMElements();
     }
 
-    // 切换观看历史进度条开关并持久化配置（默认开启）
+    // 切换观看历史进度条开关并持久化配置（默认关闭）
     function toggleHistoryProgress() {
         isHistoryProgress = !isHistoryProgress;
         localStorage.setItem('bili_cleaner_history_progress', String(isHistoryProgress));
