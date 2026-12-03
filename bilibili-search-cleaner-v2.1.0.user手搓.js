@@ -75,7 +75,6 @@
     let evalModeMenuId = null;
     let evalScoreMenuId = null;
     let historyProgressMenuId = null;
-    let historyRefetchMenuId = null;
 
     // 注册与更新油猴菜单命令
     function registerMenu() {
@@ -114,10 +113,6 @@
                 try { GM_unregisterMenuCommand(historyProgressMenuId); } catch (e) {}
                 historyProgressMenuId = null;
             }
-            if (historyRefetchMenuId !== null) {
-                try { GM_unregisterMenuCommand(historyRefetchMenuId); } catch (e) {}
-                historyRefetchMenuId = null;
-            }
         }
 
         const isAllEnabled = isSyntaxFilter && isFilterSticky && isDimmed && isWaterfall && isEvaluationBadge && isHistoryProgress;
@@ -155,11 +150,6 @@
 
         const historyProgressLabel = `📺 观看历史进度条: ${isHistoryProgress ? '✅ 已开启' : '❌ 已关闭'}`;
         historyProgressMenuId = GM_registerMenuCommand(historyProgressLabel, toggleHistoryProgress);
-
-        // 二级级联子菜单：仅在观看历史进度条开启时展示重新抓取入口
-        if (isHistoryProgress) {
-            historyRefetchMenuId = GM_registerMenuCommand('  └─ 🔄 重新抓取全部历史', refetchAllHistory);
-        }
     }
 
     // 切换搜索语法过滤状态并持久化配置（默认关闭；关闭后停止接口脱壳并保留广告剔除与品质筛选）
@@ -3996,17 +3986,32 @@
         return res.json();
     }
 
-    // 带退避重试的接口请求：无异常时零延时，遇到网络波动或限流时自动退避重试最多 2 次
+    // 带退避重试的接口请求：遇到 -412 风控时冷却 4 秒后重试一次，仍被拦截则立即停抓保断点
     async function fetchHistoryJsonWithRetry(apiUrl, maxRetries = 2) {
         let attempt = 0;
+        let hit412 = false;
         while (true) {
             try {
                 const res = await fetchHistoryJson(apiUrl);
+                if (res && res.code === -412) {
+                    const banErr = new Error('BILI_412_BANNED');
+                    banErr.is412 = true;
+                    throw banErr;
+                }
                 if (!res || res.code !== 0) {
                     throw new Error(`API code=${res?.code}`);
                 }
                 return res;
             } catch (err) {
+                const is412 = Boolean(err?.is412 || String(err?.message || '').includes('412'));
+                if (is412) {
+                    if (hit412 || historyState.abortRequested) {
+                        throw new Error('BILI_412_BANNED');
+                    }
+                    hit412 = true;
+                    await historySleep(4000);
+                    continue;
+                }
                 attempt++;
                 if (attempt > maxRetries || historyState.abortRequested) {
                     throw err;
@@ -4077,26 +4082,6 @@
             }
             tx.oncomplete = () => resolve();
             tx.onerror = () => reject(tx.error || new Error('IndexedDB write failed'));
-        });
-    }
-
-    // 清空指定账号在 IndexedDB 中的历史明细与同步元数据，用于手动触发全量重抓
-    async function clearHistoryForMid(mid) {
-        const db = await openHistoryDb();
-        return new Promise((resolve, reject) => {
-            const tx = db.transaction([HISTORY_STORE_ITEMS, HISTORY_STORE_META], 'readwrite');
-            tx.objectStore(HISTORY_STORE_META).delete(mid);
-            const index = tx.objectStore(HISTORY_STORE_ITEMS).index('by_mid');
-            const cursorReq = index.openKeyCursor(IDBKeyRange.only(mid));
-            cursorReq.onsuccess = (event) => {
-                const cursor = event.target.result;
-                if (cursor) {
-                    tx.objectStore(HISTORY_STORE_ITEMS).delete(cursor.primaryKey);
-                    cursor.continue();
-                }
-            };
-            tx.oncomplete = () => resolve();
-            tx.onerror = () => reject(tx.error || new Error('IndexedDB clear failed'));
         });
     }
 
@@ -4266,6 +4251,8 @@
 
                 max = cursor.max;
                 viewAt = cursor.view_at;
+                // 保留 120~200ms 随机页间间隔，配合 IndexedDB 流水线写盘，兼顾速度与防 -412 风控
+                await historySleep(120 + Math.floor(Math.random() * 80));
             }
         } finally {
             if (pendingDbWrites.length > 0) {
@@ -4347,6 +4334,7 @@
                 } else {
                     max = cursor.max;
                     viewAt = cursor.view_at;
+                    await historySleep(100);
                 }
             }
 
@@ -4397,42 +4385,14 @@
         } catch (e) {
             console.warn('[Bilibili 搜索净化] 观看历史同步失败:', e);
             if (!historyState.isCompleted) {
-                showCleanerToast('⚠️ 观看历史抓取中断，下次打开将从断点续抓');
+                if (e && e.message === 'BILI_412_BANNED') {
+                    showCleanerToast('⚠️ 触发 B 站风控(-412)，已保存断点，请稍后刷新页面继续');
+                } else {
+                    showCleanerToast('⚠️ 观看历史抓取中断，下次打开将从断点续抓');
+                }
             }
         } finally {
             historyState.isSyncing = false;
-        }
-    }
-
-    // 手动触发重新抓取：中断当前任务、清空当前账号本地缓存并从第 1 页重新全量抓取
-    async function refetchAllHistory() {
-        if (!isHistoryProgress || !isVideoSearchPath()) {
-            showCleanerToast('⚠️ 请在视频搜索页开启观看历史进度条后重试');
-            return;
-        }
-
-        if (historyState.isSyncing) {
-            historyState.abortRequested = true;
-            for (let i = 0; i < 20 && historyState.isSyncing; i++) {
-                await historySleep(100);
-            }
-        }
-
-        try {
-            const mid = await resolveHistoryMid();
-            if (!mid) {
-                showCleanerToast('⚠️ 未检测到登录账号，无法抓取观看历史');
-                return;
-            }
-            historyState.map.clear();
-            historyState.meta = null;
-            historyState.isCompleted = false;
-            document.querySelectorAll('.bili-cover-card__progress').forEach(el => el.remove());
-            await clearHistoryForMid(mid);
-            await startOrResumeHistorySync();
-        } catch (e) {
-            console.warn('[Bilibili 搜索净化] 重新抓取观看历史失败:', e);
-            showCleanerToast('⚠️ 重新抓取失败，请稍后重试');
         }
     }
 
