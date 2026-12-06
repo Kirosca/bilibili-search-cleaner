@@ -4024,12 +4024,23 @@
     // 打开或初始化 IndexedDB，并按账号索引建表
     function openHistoryDb() {
         if (historyState.dbPromise) return historyState.dbPromise;
-        historyState.dbPromise = new Promise((resolve, reject) => {
-            if (typeof indexedDB === 'undefined') {
-                reject(new Error('IndexedDB unavailable'));
+        if (typeof indexedDB === 'undefined') {
+            return Promise.reject(new Error('IndexedDB unavailable'));
+        }
+        let openPromise;
+        const resetIfCurrent = () => {
+            if (historyState.dbPromise === openPromise) {
+                historyState.dbPromise = null;
+            }
+        };
+        openPromise = new Promise((resolve, reject) => {
+            let req;
+            try {
+                req = indexedDB.open(HISTORY_DB_NAME, HISTORY_DB_VERSION);
+            } catch (err) {
+                reject(err);
                 return;
             }
-            const req = indexedDB.open(HISTORY_DB_NAME, HISTORY_DB_VERSION);
             req.onupgradeneeded = (event) => {
                 const db = event.target.result;
                 if (!db.objectStoreNames.contains(HISTORY_STORE_ITEMS)) {
@@ -4040,10 +4051,29 @@
                     db.createObjectStore(HISTORY_STORE_META, { keyPath: 'mid' });
                 }
             };
-            req.onsuccess = () => resolve(req.result);
-            req.onerror = () => reject(req.error || new Error('IndexedDB open failed'));
+            req.onsuccess = () => {
+                const db = req.result;
+                db.onversionchange = () => {
+                    try { db.close(); } catch (e) {}
+                    resetIfCurrent();
+                };
+                db.onclose = () => {
+                    resetIfCurrent();
+                };
+                resolve(db);
+            };
+            req.onerror = () => {
+                resetIfCurrent();
+                reject(req.error || new Error('IndexedDB open failed'));
+            };
+            req.onblocked = () => {
+                resetIfCurrent();
+                reject(new Error('IndexedDB open blocked'));
+            };
         });
-        return historyState.dbPromise;
+        openPromise.catch(() => resetIfCurrent());
+        historyState.dbPromise = openPromise;
+        return openPromise;
     }
 
     // 从 IndexedDB 读取指定 mid 的元数据与全部历史记录，用于启动恢复
@@ -4065,6 +4095,7 @@
             };
             tx.oncomplete = () => resolve({ meta: metaResult, items: itemsResult });
             tx.onerror = () => reject(tx.error || new Error('IndexedDB read failed'));
+            tx.onabort = () => reject(tx.error || new Error('IndexedDB read aborted'));
         });
     }
 
@@ -4082,6 +4113,7 @@
             }
             tx.oncomplete = () => resolve();
             tx.onerror = () => reject(tx.error || new Error('IndexedDB write failed'));
+            tx.onabort = () => reject(tx.error || new Error('IndexedDB write aborted'));
         });
     }
 
