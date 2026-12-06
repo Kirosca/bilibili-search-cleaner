@@ -14,9 +14,9 @@
 // @grant        unsafeWindow
 // @license      MIT
 // ==/UserScript==
- 
+
 /* global OpenCC */
- 
+
 (function() {
     'use strict';
 
@@ -387,7 +387,7 @@
     queueMicrotask(applyFilterStickyState);
     applyEvaluationBadgeState();
     applyEvalScoreState();
- 
+
     // 0. 接入 OpenCC 单例转换器（由 @require 本地持久化驱动）
     let sConverter = null;
     // 将文本由繁体中文转换为简体中文
@@ -405,7 +405,7 @@
         } catch {}
         return text;
     }
- 
+
     // 1. 通用文本清洗：繁简归一化、HTML实体反转义与标点规范化
     function cleanText(str) {
         if (!str) return '';
@@ -420,7 +420,7 @@
             .trim()
             .toLowerCase();
     }
- 
+
     // 2. 预注入 CSS 规则：秒杀视频流中的商业推广与小火箭广告卡片，并注入聚光灯高亮与暗化样式
     const styleElement = document.createElement('style');
     styleElement.textContent = `
@@ -808,7 +808,7 @@
         }
     `;
     (document.head || document.documentElement).appendChild(styleElement);
- 
+
     function getRawSearchKeywordParam() {
         const params = new URLSearchParams(window.location.search);
         let rawParam = params.get('keyword') || '';
@@ -841,13 +841,13 @@
             cachedSearchKwResult = { normal: [], exclude: [], tags: [], ups: [] };
             return cachedSearchKwResult;
         }
- 
+
         const list = rawKeyword.split(/\s+/);
         const normal = [];
         const exclude = [];
         const tags = [];
         const ups = [];
- 
+
         for (const k of list) {
             if (k.startsWith('-') && k.length > 1) {
                 exclude.push(k.substring(1));
@@ -863,12 +863,12 @@
         cachedSearchKwResult = { normal, exclude, tags, ups };
         return cachedSearchKwResult;
     }
- 
+
     // 4. 提取发给 B 站接口的搜索词（智能脱壳与繁简归一化）
     function getCleanApiKeyword() {
         const rawKeyword = getRawSearchKeywordParam().trim();
         if (!rawKeyword) return '';
- 
+
         const list = rawKeyword.split(/\s+/);
         const searchTerms = [];
         for (const k of list) {
@@ -882,7 +882,7 @@
         }
         return toSimplified(searchTerms.join(' '));
     }
- 
+
     // 5. 网络层拦截：存储 Tag 字典 + 接口层物理剔除广告
     const videoTagMap = new Map();
     const videoStatMap = new Map();
@@ -937,7 +937,7 @@
             return true;
         });
     }
- 
+
     // 突破油猴沙箱隔离：锁定宿主真实 window 对象
     const targetWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
 
@@ -1069,10 +1069,10 @@
                 } catch {}
             }
         }
- 
+
         const response = await originFetch.apply(this, args);
         if (!isSearchReq) return response;
- 
+
         try {
             const clone = response.clone();
             const data = await clone.json();
@@ -1098,7 +1098,7 @@
                         }
                     }
                 }
- 
+
                 // 数据就绪后唤醒重新安检：仅在首屏搜索响应返回时清除早期未就绪缓存；瀑布流增量翻页时无需重置已有卡片
                 if (!isPaging) {
                     setTimeout(() => {
@@ -1128,18 +1128,18 @@
                 });
             }
         } catch {}
- 
+
         return response;
     };
- 
+
     // 6. DOM 层执行安检：支持高性能状态缓存与繁简归一化
     let isProcessing = false;
- 
+
     // 遍历匹配 DOM 卡片元素并执行多维度安检过滤（支持全量扫描或针对新增卡片数组的增量净化）
     function filterDOMElements(target = document) {
         if (isProcessing) return;
         isProcessing = true;
- 
+
         try {
             const { normal, exclude, tags, ups } = getSearchKeywords();
             if (!normal.length && !exclude.length && !tags.length && !ups.length) return;
@@ -1148,7 +1148,7 @@
             if (tags.length && videoTagMap.size === 0) {
                 scanInitialState();
             }
- 
+
             // 幂等缓存键：将当前搜索 URL、语法过滤开关及已选品质条件编码为指纹，用于跳过未变更卡片的重复计算
             const currentSearchQuery = window.location.pathname + window.location.search;
             const qualityFilterKey = Array.from(activeQualityFilters).sort().join(',');
@@ -1179,38 +1179,38 @@
                 const card = el.closest('[class*="col_"], .video-list-item, .bili-live-card') || el;
                 if (seenBatchCards.has(card)) return;
                 seenBatchCards.add(card);
- 
+
                 // 排除活动、游戏、付费课程及商业推广/广告卡片
                 if (card.closest('.activity-game-list, .activity-card, .activity-game-list-item')) return;
                 if (card.querySelector('.bili-video-card__info--ad, svg.bili-video-card__info--ad-creative, a[href*="cm.bilibili.com"]')) return;
 
                 // 性能缓存：当前卡片在本次搜索词及当前模式下若已判定过，直接跳过，零重复计算
                 if (card.dataset.purifiedQuery === currentQueryKey) return;
- 
+
                 const linkEl = card.querySelector('a[href*="/video/"], a[href*="/cheese/"], a[href*="live.bilibili.com"], a[href*="/live/"]');
                 if (!linkEl) return;
- 
+
                 const titleEl = card.querySelector('h3.bili-video-card__info--tit, h3.bili-live-card__info--tit, a[title], .bili-video-card__info--tit, h3');
                 if (!titleEl) return;
- 
+
                 // 提取标题并进行反转义与标点规范化
                 const rawTitle = titleEl.getAttribute('title') || titleEl.textContent || '';
                 const title = cleanText(rawTitle);
- 
+
                 const link = linkEl.href || '';
                 let id = '';
                 const matchVideo = link.match(/\/(?:video|play)\/([A-Za-z0-9]+)/);
                 const matchLive = link.match(/live\.bilibili\.com\/([0-9]+)/);
                 if (matchVideo) id = matchVideo[1];
                 else if (matchLive) id = matchLive[1];
- 
+
                 const videoTags = id ? (videoTagMap.get(id.toLowerCase()) || videoTagMap.get(id) || '') : '';
- 
+
                 // 纯净提取作者名字（提取第一署名作者）
                 const authorEl = card.querySelector('a[href*="space.bilibili.com"], .bili-video-card__info--author, .up-name, .bili-live-card__info--uname');
                 const rawAuthor = authorEl ? (authorEl.getAttribute('title') || authorEl.textContent || '') : '';
                 const author = cleanText(rawAuthor.replace(/[\s·•].*$/, ''));
- 
+
                 let isSyntaxFail = false;
 
                 // 四道安检关卡（仅在开启【筛选语法过滤】时执行）
@@ -1309,7 +1309,7 @@
             isProcessing = false;
         }
     }
- 
+
     // 7. 帧级节流监听：使用 requestAnimationFrame 防抖与增量节点收集
     let rafId = null;
     let pendingAddedNodes = [];
@@ -1540,7 +1540,7 @@
         function G(x, y, z) { return (x & z) | (y & (~z)); }
         // MD5 逻辑函数 H
         function H(x, y, z) { return (x ^ y ^ z); }
-        // MD5 逻辑函数 I 
+        // MD5 逻辑函数 I
         function I(x, y, z) { return (y ^ (x | (~z))); }
         // MD5 四轮转换迭代函数 FF, GG, HH, II
         function FF(a,b,c,d,x,s,ac) { return addU(rotL(addU(addU(a, F(b,c,d)), addU(x, ac)), s), b); }
@@ -1937,8 +1937,8 @@
             const card = children[i];
             if (!card || card.id === 'bili-waterfall-loader' || card.classList.contains('flex_center')) continue;
             if (card.offsetHeight === 0) continue;
-            const isCard = card.classList.contains('video-list-item') || 
-                           card.matches('div[class*="col_"]') || 
+            const isCard = card.classList.contains('video-list-item') ||
+                           card.matches('div[class*="col_"]') ||
                            Boolean(card.querySelector('.bili-video-card'));
             if (!isCard) continue;
 
@@ -2026,8 +2026,8 @@
     // 生成动态加载文案：按请求过的原始视频总数展示实时进度
     function getLoaderText(customText) {
         if (customText) return customText;
-        return totalRequestedVideos > 0 
-            ? `正在筛选... (已检索 ${totalRequestedVideos} 条)` 
+        return totalRequestedVideos > 0
+            ? `正在筛选... (已检索 ${totalRequestedVideos} 条)`
             : '正在筛选...';
     }
 
@@ -3208,8 +3208,8 @@
                 btn.dataset.key = opt.key;
                 btn.innerHTML = `<span class="bili-cleaner-pill-text">${opt.label}</span><span class="bili-cleaner-pill-count"></span>`;
                 if (opt.criteria) {
-                    const actionTip = opt.isAll 
-                        ? '点击重置为全部' 
+                    const actionTip = opt.isAll
+                        ? '点击重置为全部'
                         : '点击单选 | 按住 Ctrl 点击多选 | 按住 Shift 点击范围连选';
                     const weightLine = opt.isAll ? '' : `\n【参考分权重】${formatTrackWeights(opt.key)}`;
                     btn.title = `【${opt.label}】筛选标准：\n${opt.criteria}${weightLine}\n────────────────────\n💡 ${actionTip}`;
@@ -3699,7 +3699,7 @@
         const dmDensityMult = isEntZone ? 1.15 : 1.0;
         const isDanmakuHigh = (danmakuDensity >= 15 * dmDensityMult && danmaku >= 300) || (danmaku >= 3000 && danmakuDensity >= 8 * dmDensityMult);
         const isReviewDebated = (reviewLikeRatio >= debateRatioThreshold) && (
-            (review >= 300 && reviewRatio >= 0.0035) || 
+            (review >= 300 && reviewRatio >= 0.0035) ||
             (review >= 1500 && reviewRatio >= 0.002)
         );
 
