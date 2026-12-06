@@ -372,13 +372,6 @@
         }
     }
 
-    // 同步并应用瀑布流当前生命周期状态
-    function applyWaterfallState() {
-        if (typeof syncWaterfallLifecycle === 'function') {
-            syncWaterfallLifecycle();
-        }
-    }
-
     registerMenu();
     applyDimmedState();
     if (document.documentElement) {
@@ -2192,12 +2185,40 @@
         return cachedCardTemplate;
     }
 
+    // 转义 HTML 特殊字符，防止属性与文本拼接破坏 DOM 边界
+    function escapeHtml(str) {
+        return String(str == null ? '' : str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    // 仅保留 B 站搜索高亮标签 <em class="keyword">...</em>，其余内容全部转义
+    function sanitizeHighlightTitle(rawHtml) {
+        const str = String(rawHtml == null ? '' : rawHtml);
+        const tokenRe = /<em\s+class=(["'])keyword\1>([\s\S]*?)<\/em>/gi;
+        let out = '';
+        let lastIdx = 0;
+        let m;
+        while ((m = tokenRe.exec(str)) !== null) {
+            out += escapeHtml(str.slice(lastIdx, m.index));
+            out += `<em class="keyword">${escapeHtml(m[2])}</em>`;
+            lastIdx = tokenRe.lastIndex;
+        }
+        out += escapeHtml(str.slice(lastIdx));
+        return out;
+    }
+
     // 根据接口返回的数据项克隆或生成视频卡片 DOM 元素
     function createCardElement(item) {
         const durationText = formatDuration(item.duration);
         const cleanTit = (item.title || '').replace(/<[^>]+>/g, '');
+        const safeTitleHtml = sanitizeHighlightTitle(item.title || '');
         const coverUrl = item.pic ? (item.pic.startsWith('http') ? item.pic : 'https:' + item.pic) : '';
-        const videoHref = `//www.bilibili.com/video/${item.bvid}`;
+        const safeBvid = encodeURIComponent(String(item.bvid || ''));
+        const videoHref = `//www.bilibili.com/video/${safeBvid}`;
 
         const sampleCol = getCardTemplate();
         let col;
@@ -2212,7 +2233,7 @@
 
             const titEl = col.querySelector('.bili-video-card__info--tit, h3');
             if (titEl) {
-                titEl.innerHTML = item.title || '';
+                titEl.innerHTML = safeTitleHtml;
                 titEl.setAttribute('title', cleanTit);
                 titEl.title = cleanTit;
                 const parentA = titEl.closest('a');
@@ -2294,33 +2315,43 @@
             const dmVal = item.danmaku !== undefined ? item.danmaku : item.video_review;
             const dmText = dmVal !== undefined ? formatStat(dmVal) : '0';
 
+            const escBvid = escapeHtml(item.bvid || '');
+            const escCleanTit = escapeHtml(cleanTit);
+            const escCoverSrc = coverUrl ? escapeHtml(`${coverUrl}@672w_378h_1c_!web-search-common-cover.webp`) : '';
+            const escMid = encodeURIComponent(String(item.mid || ''));
+            const escAuthor = escapeHtml(item.author || '');
+            const escDateText = escapeHtml(dateText);
+            const escPlayText = escapeHtml(playText);
+            const escDmText = escapeHtml(dmText);
+            const escDurationText = escapeHtml(durationText);
+
             col.innerHTML = `
-                <div class="bili-video-card" data-bsb-bvid="${item.bvid}">
+                <div class="bili-video-card" data-bsb-bvid="${escBvid}">
                     <div class="bili-video-card__wrap">
-                        <a href="//www.bilibili.com/video/${item.bvid}" target="_blank">
+                        <a href="//www.bilibili.com/video/${safeBvid}" target="_blank">
                             <div class="bili-video-card__image--wrap">
                                 <picture class="v-img bili-video-card__cover">
-                                    <img src="${coverUrl}@672w_378h_1c_!web-search-common-cover.webp" alt="${cleanTit}" loading="lazy">
+                                    <img src="${escCoverSrc}" alt="${escCleanTit}" loading="lazy">
                                 </picture>
                                 <div class="bili-video-card__mask">
                                     <div class="bili-video-card__stats">
                                         <div class="bili-video-card__stats--left">
-                                            <span class="bili-video-card__stats--item"><span>${playText}</span></span>
-                                            <span class="bili-video-card__stats--item"><span>${dmText}</span></span>
+                                            <span class="bili-video-card__stats--item"><span>${escPlayText}</span></span>
+                                            <span class="bili-video-card__stats--item"><span>${escDmText}</span></span>
                                         </div>
-                                        <span class="bili-video-card__stats__duration">${durationText}</span>
+                                        <span class="bili-video-card__stats__duration">${escDurationText}</span>
                                     </div>
                                 </div>
                             </div>
                         </a>
                         <div class="bili-video-card__info--right">
-                            <a href="//www.bilibili.com/video/${item.bvid}" target="_blank" title="${cleanTit}">
-                                <h3 class="bili-video-card__info--tit">${item.title || ''}</h3>
+                            <a href="//www.bilibili.com/video/${safeBvid}" target="_blank" title="${escCleanTit}">
+                                <h3 class="bili-video-card__info--tit">${safeTitleHtml}</h3>
                             </a>
                             <div class="bili-video-card__info--bottom">
-                                <a class="bili-video-card__info--author" href="//space.bilibili.com/${item.mid}" target="_blank">
-                                    <span class="bili-video-card__info--author">${item.author}</span>
-                                    <span class="bili-video-card__info--date">${dateText}</span>
+                                <a class="bili-video-card__info--author" href="//space.bilibili.com/${escMid}" target="_blank">
+                                    <span class="bili-video-card__info--author">${escAuthor}</span>
+                                    <span class="bili-video-card__info--date">${escDateText}</span>
                                 </a>
                             </div>
                         </div>
@@ -4473,5 +4504,5 @@
         startOrResumeHistorySync();
     }
 
-    console.log('[Bilibili 搜索净化] 3.1.1 已启动。');
+    console.log('[Bilibili 搜索净化] 3.1.2 已启动。');
 })();
