@@ -3034,7 +3034,12 @@
                 routeSyncTimer = null;
                 pendingWithSticky = false;
                 WaterfallLifecycle.sync(reason);
-                if (shouldBindSticky) bindStickyObserver();
+                if (shouldBindSticky) {
+                    bindStickyObserver();
+                    if (typeof startOrResumeHistorySync === 'function' && isHistoryProgress && isVideoSearchPath() && !historyState.isCompleted && !historyState.isSyncing) {
+                        startOrResumeHistorySync();
+                    }
+                }
             }, delay);
         };
 
@@ -4214,7 +4219,17 @@
         let max = meta.cursorMax || 0;
         let viewAt = meta.cursorViewAt || 0;
         let hasMore = true;
-        const pendingDbWrites = [];
+        let writeChain = Promise.resolve();
+        let lastWriteError = null;
+        const enqueueDbWrite = (records, metaToSave) => {
+            writeChain = writeChain
+                .catch(() => {})
+                .then(() => saveHistoryBatchToDb(mid, records, metaToSave))
+                .catch((err) => {
+                    lastWriteError = err;
+                    throw err;
+                });
+        };
 
         if (page > 0) {
             showCleanerToast(`⏳ 观看历史续抓中：第 ${page + 1} 页（已存 ${historyState.map.size} 条）`, true);
@@ -4266,12 +4281,13 @@
                     updatedAt: Date.now()
                 };
 
-                // 流水线并行：不阻塞等待本页写盘完成，直接发起下一页请求
-                pendingDbWrites.push(saveHistoryBatchToDb(mid, recordsToSave, nextMeta));
+                // 串行尾链写盘：不阻塞下一页网络请求，同时避免 Promise 数组累积
+                enqueueDbWrite(recordsToSave, nextMeta);
                 historyState.meta = nextMeta;
 
                 if (reachedEnd) {
-                    await Promise.all(pendingDbWrites);
+                    await writeChain;
+                    if (lastWriteError) throw lastWriteError;
                     historyState.isCompleted = true;
                     showCleanerToast(`✅ 历史总量抓取完成（共 ${nextMeta.initialTotalCount} 条）`);
                     refreshAllHistoryProgress();
@@ -4287,9 +4303,7 @@
                 await historySleep(120 + Math.floor(Math.random() * 80));
             }
         } finally {
-            if (pendingDbWrites.length > 0) {
-                await Promise.allSettled(pendingDbWrites);
-            }
+            await writeChain.catch(() => {});
         }
     }
 
@@ -4299,6 +4313,17 @@
         if (historyState.isSyncing || historyState.abortRequested) return;
 
         historyState.isSyncing = true;
+        let writeChain = Promise.resolve();
+        let lastWriteError = null;
+        const enqueueDbWrite = (mid, records, metaToSave) => {
+            writeChain = writeChain
+                .catch(() => {})
+                .then(() => saveHistoryBatchToDb(mid, records, metaToSave))
+                .catch((err) => {
+                    lastWriteError = err;
+                    throw err;
+                });
+        };
 
         try {
             const mid = await resolveHistoryMid();
@@ -4309,7 +4334,6 @@
             let duplicateCount = 0;
             let hasMore = true;
             let totalUpdated = 0;
-            const pendingDbWrites = [];
 
             while (hasMore && isHistoryProgress && !historyState.abortRequested) {
                 const url = `https://api.bilibili.com/x/web-interface/history/cursor?ps=${HISTORY_PAGE_SIZE}&type=archive&max=${max}&view_at=${viewAt}`;
@@ -4358,7 +4382,7 @@
                     totalCount: historyState.map.size,
                     updatedAt: Date.now()
                 };
-                pendingDbWrites.push(saveHistoryBatchToDb(mid, recordsToSave, nextMeta));
+                enqueueDbWrite(mid, recordsToSave, nextMeta);
                 historyState.meta = nextMeta;
 
                 if (reachedOverlap || !cursor || cursor.max === 0 || list.length === 0 || (cursor.max === max && cursor.view_at === viewAt)) {
@@ -4370,9 +4394,8 @@
                 }
             }
 
-            if (pendingDbWrites.length > 0) {
-                await Promise.all(pendingDbWrites);
-            }
+            await writeChain;
+            if (lastWriteError) throw lastWriteError;
 
             if (totalUpdated > 0) {
                 refreshAllHistoryProgress();
@@ -4380,15 +4403,17 @@
         } catch (e) {
             console.warn('[Bilibili 搜索净化] 增量同步观看历史异常:', e);
         } finally {
+            await writeChain.catch(() => {});
             historyState.isSyncing = false;
         }
     }
 
-    // 入口调度：加载本地缓存，已完成则直接渲染，未完成则执行首次全量抓取或断点续抓
+    // 入口调度：加载本地缓存，已完成则直接渲染并后台增量同步，未完成则执行首次全量抓取或断点续抓
     async function startOrResumeHistorySync() {
         if (!isHistoryProgress || !isVideoSearchPath() || historyState.isSyncing) return;
         historyState.isSyncing = true;
         historyState.abortRequested = false;
+        let shouldRunColdIncremental = false;
 
         try {
             const mid = await resolveHistoryMid();
@@ -4409,6 +4434,7 @@
             if (meta && meta.status === 'completed') {
                 historyState.isCompleted = true;
                 refreshAllHistoryProgress();
+                shouldRunColdIncremental = true;
                 return;
             }
 
@@ -4425,6 +4451,9 @@
             }
         } finally {
             historyState.isSyncing = false;
+            if (shouldRunColdIncremental && isHistoryProgress && isVideoSearchPath() && historyState.isCompleted && !historyState.abortRequested) {
+                Promise.resolve().then(() => runIncrementalHistorySync());
+            }
         }
     }
 
