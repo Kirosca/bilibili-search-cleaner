@@ -323,6 +323,15 @@ function runTests() {
     ctx.sanitizeHighlightTitle('学 <em class="keyword">Rust</em> & <img src=x onerror=alert(1)>'),
     '学 <em class="keyword">Rust</em> &amp; &lt;img src=x onerror=alert(1)&gt;'
   );
+  // B 站接口已编码实体不应被双重转义
+  assert.equal(
+    ctx.sanitizeHighlightTitle('Rust &amp; C++ &quot;2026&quot; <em class="keyword">教程 &amp; 实战</em>'),
+    'Rust &amp; C++ &quot;2026&quot; <em class="keyword">教程 &amp; 实战</em>'
+  );
+  assert.equal(
+    ctx.sanitizeHighlightTitle('&lt;script&gt;alert(1)&lt;/script&gt;'),
+    '&lt;script&gt;alert(1)&lt;/script&gt;'
+  );
 
   // 7. 主脚本与 bilibili-quality-scoring.js 算法一致性自动校验
   const standalone = require('./bilibili-quality-scoring.js');
