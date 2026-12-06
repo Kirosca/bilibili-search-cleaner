@@ -2185,6 +2185,16 @@
         return cachedCardTemplate;
     }
 
+    // 还原常见 HTML 实体（&amp; 放最后还原，避免 &amp;lt; 被误解码为 <）
+    function decodeHtmlEntities(str) {
+        return String(str == null ? '' : str)
+            .replace(/&quot;/g, '"')
+            .replace(/&#(?:39|x27);/gi, "'")
+            .replace(/&lt;/g, '<')
+            .replace(/&gt;/g, '>')
+            .replace(/&amp;/g, '&');
+    }
+
     // 转义 HTML 特殊字符，防止属性与文本拼接破坏 DOM 边界
     function escapeHtml(str) {
         return String(str == null ? '' : str)
@@ -2195,7 +2205,7 @@
             .replace(/'/g, '&#39;');
     }
 
-    // 仅保留 B 站搜索高亮标签 <em class="keyword">...</em>，其余内容全部转义
+    // 仅保留 B 站搜索高亮标签 <em class="keyword">...</em>，对已有实体先还原再转义以避免双重转义
     function sanitizeHighlightTitle(rawHtml) {
         const str = String(rawHtml == null ? '' : rawHtml);
         const tokenRe = /<em\s+class=(["'])keyword\1>([\s\S]*?)<\/em>/gi;
@@ -2203,18 +2213,18 @@
         let lastIdx = 0;
         let m;
         while ((m = tokenRe.exec(str)) !== null) {
-            out += escapeHtml(str.slice(lastIdx, m.index));
-            out += `<em class="keyword">${escapeHtml(m[2])}</em>`;
+            out += escapeHtml(decodeHtmlEntities(str.slice(lastIdx, m.index)));
+            out += `<em class="keyword">${escapeHtml(decodeHtmlEntities(m[2]))}</em>`;
             lastIdx = tokenRe.lastIndex;
         }
-        out += escapeHtml(str.slice(lastIdx));
+        out += escapeHtml(decodeHtmlEntities(str.slice(lastIdx)));
         return out;
     }
 
     // 根据接口返回的数据项克隆或生成视频卡片 DOM 元素
     function createCardElement(item) {
         const durationText = formatDuration(item.duration);
-        const cleanTit = (item.title || '').replace(/<[^>]+>/g, '');
+        const cleanTit = decodeHtmlEntities((item.title || '').replace(/<[^>]+>/g, ''));
         const safeTitleHtml = sanitizeHighlightTitle(item.title || '');
         const coverUrl = item.pic ? (item.pic.startsWith('http') ? item.pic : 'https:' + item.pic) : '';
         const safeBvid = encodeURIComponent(String(item.bvid || ''));
