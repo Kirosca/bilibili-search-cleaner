@@ -4264,11 +4264,9 @@
         let lastWriteError = null;
         const enqueueDbWrite = (records, metaToSave) => {
             writeChain = writeChain
-                .catch(() => {})
                 .then(() => saveHistoryBatchToDb(mid, records, metaToSave))
                 .catch((err) => {
                     lastWriteError = err;
-                    throw err;
                 });
         };
 
@@ -4358,11 +4356,9 @@
         let lastWriteError = null;
         const enqueueDbWrite = (mid, records, metaToSave) => {
             writeChain = writeChain
-                .catch(() => {})
                 .then(() => saveHistoryBatchToDb(mid, records, metaToSave))
                 .catch((err) => {
                     lastWriteError = err;
-                    throw err;
                 });
         };
 
