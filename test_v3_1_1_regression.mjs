@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import vm from 'node:vm';
 
+const require = createRequire(import.meta.url);
 const SCRIPT_PATH = path.resolve(process.cwd(), 'bilibili-search-cleaner-v2.1.0.user手搓.js');
 const rawCode = fs.readFileSync(SCRIPT_PATH, 'utf8');
 
@@ -16,11 +18,11 @@ function createStorageMock() {
   };
 }
 
-function loadUserscriptExports(initialHref = 'https://search.bilibili.com/all?keyword=Python') {
+function loadUserscriptExports(initialHref = 'https://search.bilibili.com/all?keyword=Python', overrides = {}) {
   const urlObj = new URL(initialHref);
   const noop = () => {};
   const createDummyEl = () => ({
-    style: { setProperty: noop, removeProperty: noop },
+    style: { setProperty: noop, removeProperty: noop, getPropertyValue: () => '' },
     classList: { add: noop, remove: noop, toggle: noop, contains: () => false },
     dataset: {},
     querySelector: () => null,
@@ -60,6 +62,13 @@ function loadUserscriptExports(initialHref = 'https://search.bilibili.com/all?ke
     reload: noop,
   };
 
+  const storageMock = createStorageMock();
+  if (overrides.localStorageInit) {
+    for (const [k, v] of Object.entries(overrides.localStorageInit)) {
+      storageMock.setItem(k, v);
+    }
+  }
+
   const sandbox = {
     console: { log: noop, warn: noop, error: noop },
     URL,
@@ -76,15 +85,17 @@ function loadUserscriptExports(initialHref = 'https://search.bilibili.com/all?ke
     JSON,
     RegExp,
     Error,
+    Promise,
     AbortController,
-    setTimeout: () => 0,
+    IDBKeyRange: { only: (v) => ({ value: v }) },
+    setTimeout: overrides.setTimeout || (() => 0),
     clearTimeout: noop,
     setInterval: () => 0,
     clearInterval: noop,
     requestAnimationFrame: () => 0,
     cancelAnimationFrame: noop,
-    queueMicrotask: noop,
-    localStorage: createStorageMock(),
+    queueMicrotask: (fn) => Promise.resolve().then(fn),
+    localStorage: storageMock,
     GM_registerMenuCommand: () => 1,
     GM_unregisterMenuCommand: noop,
     MutationObserver: class {
@@ -96,6 +107,8 @@ function loadUserscriptExports(initialHref = 'https://search.bilibili.com/all?ke
       disconnect() {}
     },
     document: {
+      readyState: overrides.readyState || 'loading',
+      cookie: overrides.cookie || '',
       documentElement: createDummyEl(),
       head: createDummyEl(),
       body: createDummyEl(),
@@ -105,7 +118,8 @@ function loadUserscriptExports(initialHref = 'https://search.bilibili.com/all?ke
       getElementById: () => null,
       addEventListener: noop,
     },
-    fetch: async () => ({ json: async () => ({}) }),
+    fetch: overrides.fetch || (async () => ({ ok: true, json: async () => ({}) })),
+    indexedDB: overrides.indexedDB,
     history: { pushState: noop, replaceState: noop },
     addEventListener: noop,
     removeEventListener: noop,
@@ -138,8 +152,18 @@ function loadUserscriptExports(initialHref = 'https://search.bilibili.com/all?ke
       signWbi,
       computeQualityMetrics,
       computeScoreBreakdown,
+      computeHealthScore,
       getQualityQuadrant,
       SCORE_TIER_BANDS,
+      QUALITY_CATEGORY_KEYS,
+      escapeHtml,
+      sanitizeHighlightTitle,
+      historyState,
+      openHistoryDb,
+      loadHistoryFromDb,
+      saveHistoryBatchToDb,
+      startOrResumeHistorySync,
+      runIncrementalHistorySync,
       locationMock: window.location,
     };
     ${anchor}
@@ -293,7 +317,214 @@ function runTests() {
   const warnScore = ctx.computeScoreBreakdown(warnMetrics, 'q-warning');
   assert.ok(warnScore.score >= 0 && warnScore.score <= 20, `谨慎观看分数应限制在 [0, 20]，实际: ${warnScore.score}`);
 
-  console.log('✅ v3.1.1 核心逻辑回归测试全部通过 (5 大模块, 20+ 项断言)');
+  // 6. 卡片 HTML 转义与历史模块单测 (v3.1.2)
+  assert.equal(ctx.escapeHtml('<a "x"&\'y\'>'), '&lt;a &quot;x&quot;&amp;&#39;y&#39;&gt;');
+  assert.equal(
+    ctx.sanitizeHighlightTitle('学 <em class="keyword">Rust</em> & <img src=x onerror=alert(1)>'),
+    '学 <em class="keyword">Rust</em> &amp; &lt;img src=x onerror=alert(1)&gt;'
+  );
+
+  // 7. 主脚本与 bilibili-quality-scoring.js 算法一致性自动校验
+  const standalone = require('./bilibili-quality-scoring.js');
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(ctx.QUALITY_CATEGORY_KEYS)),
+    standalone.QUALITY_CATEGORY_KEYS,
+    'QUALITY_CATEGORY_KEYS 与独立品质模块不一致'
+  );
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(ctx.SCORE_TIER_BANDS)),
+    standalone.SCORE_TIER_BANDS,
+    'SCORE_TIER_BANDS 与独立品质模块不一致'
+  );
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const consistencySamples = [
+    { stat: { play: 100000, like: 10000, favorites: 6000, danmaku: 800, review: 400, duration: '15:00', pubdate: nowSec - 86400 * 400, typename: '科普' }, ctx: { title: '系统合集解析', tags: '科普' } },
+    { stat: { play: 25000, like: 600, favorites: 1200, danmaku: 40, review: 25, duration: '12:00', pubdate: nowSec - 86400 * 30, typename: '计算机技术' }, ctx: { title: 'Docker 从零部署教程', tags: 'docker,教程' } },
+    { stat: { play: 12000, like: 1000, favorites: 200, danmaku: 60, review: 30, duration: '08:00', pubdate: nowSec - 86400 * 10, typename: '数码' }, ctx: { title: '手机评测', tags: '数码' } },
+    { stat: { play: 30000, like: 1800, favorites: 900, danmaku: 120, review: 80, duration: '10:00', pubdate: nowSec - 86400 * 90, typename: '人文历史' }, ctx: { title: '历史复盘', tags: '历史' } },
+    { stat: { play: 1500, like: 200, favorites: 90, danmaku: 10, review: 5, duration: '06:00', pubdate: nowSec - 86400 * 5, typename: '野生技术协会' }, ctx: { title: '小众工具', tags: '效率' } },
+    { stat: { play: 20000, like: 500, favorites: 200, danmaku: 30, review: 15, duration: '08:00', pubdate: nowSec - 86400 * 60, typename: '日常' }, ctx: { title: '日常记录', tags: '生活' } },
+    { stat: { play: 80000, like: 1800, favorites: 400, danmaku: 3500, review: 600, duration: '10:00', pubdate: nowSec - 86400 * 15, typename: '搞笑' }, ctx: { title: '热议事件', tags: '热议' } },
+    { stat: { play: 80000, like: 1800, favorites: 400, danmaku: 50, review: 600, duration: '10:00', pubdate: nowSec - 86400 * 20, typename: '社科' }, ctx: { title: '观点辩论', tags: '讨论' } },
+    { stat: { play: 80000, like: 1800, favorites: 400, danmaku: 3500, review: 40, duration: '10:00', pubdate: nowSec - 86400 * 12, typename: '单机游戏' }, ctx: { title: '名场面集锦', tags: '游戏' } },
+    { stat: { play: 50000, like: 4500, favorites: 1800, danmaku: 100, review: 80, duration: '01:00', pubdate: nowSec - 86400 * 1, typename: '搞笑' }, ctx: { title: '爆款短片', tags: '短片' } },
+    { stat: { play: 800, like: 30, favorites: 10, danmaku: 2, review: 1, duration: '05:00', pubdate: nowSec - 86400 * 3, typename: '生活' }, ctx: { title: '新发视频', tags: '' } },
+    { stat: { play: 120000, like: 200, favorites: 40, danmaku: 10, review: 20, duration: '05:00', pubdate: nowSec - 86400 * 100, typename: '娱乐' }, ctx: { title: '震惊标题党', tags: '' } },
+  ];
+
+  for (const sample of consistencySamples) {
+    const mMain = JSON.parse(JSON.stringify(ctx.computeQualityMetrics(sample.stat)));
+    const mStd = standalone.computeQualityMetrics(sample.stat);
+    assert.deepEqual(mMain, mStd, `computeQualityMetrics 不一致: ${sample.ctx.title}`);
+
+    const qMain = JSON.parse(JSON.stringify(ctx.getQualityQuadrant(sample.stat, mMain, sample.ctx)));
+    const qStd = standalone.getQualityQuadrant(sample.stat, mStd, sample.ctx);
+    assert.deepEqual(qMain, qStd, `getQualityQuadrant 不一致: ${sample.ctx.title}`);
+
+    const bMain = JSON.parse(JSON.stringify(ctx.computeScoreBreakdown(mMain, qMain.className, sample.stat.typename || '', sample.ctx)));
+    const bStd = standalone.computeScoreBreakdown(mStd, qStd.className, sample.stat.typename || '', sample.ctx);
+    assert.deepEqual(bMain, bStd, `computeScoreBreakdown 不一致: ${sample.ctx.title}`);
+
+    assert.equal(
+      ctx.computeHealthScore(mMain, qMain.className, sample.stat.typename || ''),
+      standalone.computeHealthScore(mStd, qStd.className, sample.stat.typename || ''),
+      `computeHealthScore 不一致: ${sample.ctx.title}`
+    );
+  }
+}
+
+async function runHistoryAsyncTests() {
+  // 6.1 openHistoryDb 失败重置 + onblocked + onversionchange + tx.onabort
+  let openAttempt = 0;
+  let dbClosed = false;
+  let forceAbortNextTx = false;
+  const mockItemsStore = new Map();
+  const mockMetaStore = new Map();
+
+  const createMockDb = () => ({
+    onversionchange: null,
+    onclose: null,
+    close() {
+      dbClosed = true;
+      if (typeof this.onclose === 'function') this.onclose();
+    },
+    transaction() {
+      const tx = {
+        oncomplete: null,
+        onerror: null,
+        onabort: null,
+        error: null,
+        objectStore(name) {
+          if (name === 'history_meta') {
+            return {
+              get(mid) {
+                const req = { result: mockMetaStore.get(mid) || null, onsuccess: null };
+                queueMicrotask(() => req.onsuccess && req.onsuccess());
+                return req;
+              },
+              put(val) {
+                mockMetaStore.set(val.mid, val);
+              },
+            };
+          }
+          return {
+            index() {
+              return {
+                getAll(range) {
+                  const list = Array.from(mockItemsStore.values()).filter((it) => it.mid === range.value);
+                  const req = { result: list, onsuccess: null };
+                  queueMicrotask(() => req.onsuccess && req.onsuccess());
+                  return req;
+                },
+              };
+            },
+            put(rec) {
+              mockItemsStore.set(rec.key, rec);
+            },
+          };
+        },
+      };
+      setTimeout(() => {
+        if (forceAbortNextTx) {
+          forceAbortNextTx = false;
+          tx.error = new Error('QuotaExceededAbort');
+          if (tx.onabort) tx.onabort();
+        } else if (tx.oncomplete) {
+          tx.oncomplete();
+        }
+      }, 0);
+      return tx;
+    },
+  });
+
+  let activeDb = null;
+  const mockIndexedDB = {
+    open() {
+      openAttempt++;
+      const req = { result: null, error: null, onupgradeneeded: null, onsuccess: null, onerror: null, onblocked: null };
+      setTimeout(() => {
+        if (openAttempt === 1) {
+          req.error = new Error('TransientOpenError');
+          req.onerror && req.onerror();
+        } else if (openAttempt === 2) {
+          req.onblocked && req.onblocked();
+        } else {
+          activeDb = createMockDb();
+          req.result = activeDb;
+          req.onsuccess && req.onsuccess();
+        }
+      }, 0);
+      return req;
+    },
+  };
+
+  let fetchCalls = 0;
+  const mockFetch = async (url) => {
+    fetchCalls++;
+    if (String(url).includes('/x/web-interface/nav')) {
+      return { ok: true, json: async () => ({ code: 0, data: { isLogin: true, mid: 10086 } }) };
+    }
+    if (String(url).includes('/x/web-interface/history/cursor')) {
+      return {
+        ok: true,
+        json: async () => ({
+          code: 0,
+          data: {
+            list: [
+              { history: { bvid: 'BV1new999' }, progress: 120, duration: 240, view_at: 2000 },
+              { history: { bvid: 'BV1old001' }, progress: -1, duration: 300, view_at: 1500 },
+            ],
+            cursor: { max: 0, view_at: 0 },
+          },
+        }),
+      };
+    }
+    return { ok: true, json: async () => ({ code: 0, data: {} }) };
+  };
+
+  const hCtx = loadUserscriptExports('https://search.bilibili.com/all?keyword=Rust', {
+    indexedDB: mockIndexedDB,
+    fetch: mockFetch,
+    cookie: 'DedeUserID=10086',
+    localStorageInit: { bili_cleaner_history_progress: 'true' },
+    setTimeout: (fn) => setTimeout(fn, 0),
+  });
+
+  // 第 1 次 open 触发 onerror，应 reject 且重置 dbPromise
+  await assert.rejects(() => hCtx.openHistoryDb(), /TransientOpenError/);
+  assert.equal(hCtx.historyState.dbPromise, null, 'open 失败后应重置 dbPromise');
+
+  // 第 2 次 open 触发 onblocked，应 reject 且重置 dbPromise
+  await assert.rejects(() => hCtx.openHistoryDb(), /IndexedDB open blocked/);
+  assert.equal(hCtx.historyState.dbPromise, null, 'open blocked 后应重置 dbPromise');
+
+  // 第 3 次 open 成功，且 onversionchange 应关闭连接并清空 dbPromise
+  const db = await hCtx.openHistoryDb();
+  assert.ok(db);
+  db.onversionchange();
+  assert.equal(dbClosed, true, 'onversionchange 应关闭旧连接');
+  assert.equal(hCtx.historyState.dbPromise, null, 'onversionchange 应清空 dbPromise');
+
+  // tx.onabort 应正常 reject 而非悬空
+  forceAbortNextTx = true;
+  await assert.rejects(() => hCtx.loadHistoryFromDb(10086), /QuotaExceededAbort/);
+
+  // 预置已完成缓存，验证冷启动 completed 状态下加载缓存并自动触发一次非阻塞增量同步
+  mockMetaStore.set(10086, { mid: 10086, status: 'completed', initialTotalCount: 1, totalCount: 1, updatedAt: 1000 });
+  mockItemsStore.set('10086_bv1old001', { key: '10086_bv1old001', mid: 10086, bvid: 'bv1old001', progress: 30, duration: 300, view_at: 1000 });
+
+  await hCtx.startOrResumeHistorySync();
+  assert.equal(hCtx.historyState.isCompleted, true);
+  assert.equal(hCtx.historyState.map.has('bv1old001'), true);
+
+  // 等待冷启动微任务派发的非阻塞增量同步完成
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(hCtx.historyState.map.has('bv1new999'), true, '冷启动 completed 后应自动增量同步新增历史');
+  assert.equal(hCtx.historyState.map.get('bv1old001').progress, -1, '增量同步应覆盖更新已有历史进度');
+  assert.ok(fetchCalls >= 2, '应依次调用 nav 与 history/cursor 接口');
 }
 
 runTests();
+await runHistoryAsyncTests();
+console.log('✅ v3.1.2 核心逻辑回归测试全部通过 (7 大模块：语法/WBI/广告/12维品质/三层评分/历史IndexedDB与转义/双份品质算法一致性)');
