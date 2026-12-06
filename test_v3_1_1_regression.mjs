@@ -532,6 +532,22 @@ async function runHistoryAsyncTests() {
   assert.equal(hCtx.historyState.map.has('bv1new999'), true, '冷启动 completed 后应自动增量同步新增历史');
   assert.equal(hCtx.historyState.map.get('bv1old001').progress, -1, '增量同步应覆盖更新已有历史进度');
   assert.ok(fetchCalls >= 2, '应依次调用 nav 与 history/cursor 接口');
+
+  // 验证写盘失败时 writeChain 不会产生 UnhandledPromiseRejection 且能释放同步锁
+  let unhandledCount = 0;
+  const onUnhandled = () => {
+    unhandledCount++;
+  };
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    forceAbortNextTx = true;
+    await hCtx.runIncrementalHistorySync();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(unhandledCount, 0, 'writeChain 写盘失败不应产生未捕获的 Promise Rejection');
+    assert.equal(hCtx.historyState.isSyncing, false, '写盘异常后应正常释放 isSyncing 并发锁');
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
 }
 
 runTests();
