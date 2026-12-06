@@ -118,8 +118,10 @@ function loadUserscriptExports(initialHref = 'https://search.bilibili.com/all?ke
   sandbox.location = locationMock;
   sandbox.globalThis = sandbox;
 
-  const anchor = "console.log('[Bilibili 搜索净化] 3.1.1 已启动。');";
-  assert.ok(rawCode.includes(anchor), '未找到脚本末尾锚点，请检查脚本版本');
+  const anchorRe = /console\.log\('\[Bilibili 搜索净化\]\s+[0-9.]+\s+已启动。'\);/;
+  const anchorMatch = rawCode.match(anchorRe);
+  assert.ok(anchorMatch, '未找到脚本末尾锚点，请检查脚本版本');
+  const anchor = anchorMatch[0];
 
   const injectedExports = `
     globalThis.__TEST_EXPORTS__ = {
