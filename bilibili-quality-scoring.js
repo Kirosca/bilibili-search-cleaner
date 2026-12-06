@@ -650,7 +650,16 @@
     if (typeof window !== 'undefined' && window.BILI_QUALITY_DISABLE_UI) return;
 
     const STAT_MAP = new Map();
+    const MAX_STAT_MAP_SIZE = 5000;
     const STYLE_ID = 'bqc-standalone-style';
+
+    function setBoundedStat(key, value) {
+        if (STAT_MAP.size >= MAX_STAT_MAP_SIZE && !STAT_MAP.has(key)) {
+            const oldestKey = STAT_MAP.keys().next().value;
+            if (oldestKey !== undefined) STAT_MAP.delete(oldestKey);
+        }
+        STAT_MAP.set(key, value);
+    }
     let disabled = false;
     let observer = null;
     let rafId = null;
@@ -687,12 +696,12 @@
             tags: cleanText(tagText)
         };
 
-        if (item.bvid) STAT_MAP.set(String(item.bvid).toLowerCase(), stat);
+        if (item.bvid) setBoundedStat(String(item.bvid).toLowerCase(), stat);
         if (item.aid) {
-            STAT_MAP.set(String(item.aid), stat);
-            STAT_MAP.set('av' + item.aid, stat);
+            setBoundedStat(String(item.aid), stat);
+            setBoundedStat('av' + item.aid, stat);
         }
-        if (item.id) STAT_MAP.set(String(item.id).toLowerCase(), stat);
+        if (item.id) setBoundedStat(String(item.id).toLowerCase(), stat);
     }
 
     function ingestPayload(data) {
@@ -754,11 +763,12 @@
                 const url = typeof request === 'string'
                     ? request
                     : (request && request.url ? request.url : '');
-                if (!/\/wbi\/search|\/search\/type|\/search\/all/.test(url)) return response;
+                if (disabled || !/\/wbi\/search|\/search\/type|\/search\/all/.test(url)) return response;
 
                 response.clone().json().then(function (data) {
+                    if (disabled) return;
                     ingestPayload(data);
-                    scheduleScan();
+                    if (document.body) scheduleScan();
                 }).catch(function () {});
             } catch (e) {}
             return response;
@@ -1042,6 +1052,11 @@
         scheduleScan();
 
         console.log('[BiliQualityScoring] 独立品质标签已启用');
+    }
+
+    // 在 document-start 阶段尽早挂钩 fetch，避免漏截首屏早期搜索请求
+    if (!hasMainScript()) {
+        hookFetch();
     }
 
     if (document.readyState === 'loading') {
