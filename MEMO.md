@@ -555,3 +555,13 @@ const IS_VIDEO_DETAIL_PAGE = location.hostname.endsWith('bilibili.com') && locat
 - **双入口状态严格同步**：面板内切换任意开关均复用现有 `toggle*` 逻辑，同步更新 `localStorage`、页面状态、油猴菜单（固定 `id` 原地刷新）与底部 Toast；
 - **样式与主题隔离**：面板采用严格命名空间前缀（或 Shadow DOM），完整适配 B 站浅色/深色模式（`body.dark` / `html.night-mode` / `prefers-color-scheme: dark`）及 110%/120% 浏览器缩放，避免被 B 站原生样式或第三方美化插件污染。
 
+---
+
+## 二十七、 发布说明文档 FAQ 备忘
+
+记录时间：2026-12-14
+
+- 在说明文档 / 发布页的常见问题（FAQ）中补充提示：
+  > 首次从地址栏直达搜索页若提示「脚本尚未在此页面运行，刷新页面后生效」，属 Chrome / Edge 预加载网页（Prerender）与 Tampermonkey MV3 注入冲突所致，与脚本本身无关；刷新一次或在浏览器设置中关闭「预加载网页」即可。
+
+

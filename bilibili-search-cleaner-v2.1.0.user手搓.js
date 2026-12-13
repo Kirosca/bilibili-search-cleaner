@@ -399,7 +399,7 @@
         applyEvalScoreState();
         registerMenu();
         if (!silent && typeof showCleanerToast === 'function') {
-            showCleanerToast(`⭐ 封面显性评分：${isEvalScoreEnabled ? '已开启' : '已关闭'}`, false, 2200, 'menu:evalScore');
+            showCleanerToast(`💯 封面显性评分：${isEvalScoreEnabled ? '已开启' : '已关闭'}`, false, 2200, 'menu:evalScore');
         }
     }
 
