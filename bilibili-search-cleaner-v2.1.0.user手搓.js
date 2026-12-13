@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Bilibili 去掉搜索无关视频
 // @namespace    http://tampermonkey.net/
-// @version      3.1.2
-// @description  【🏆B站严选】去掉搜索无关视频/12维视频品质分类/自动翻页：1.支持用【标题、-标题排除、#标签和@UP主】筛选视频 2.视频品质（神作/干货/宝藏/避坑等） 3.无缝瀑布流与筛选常驻（支持简繁）。
+// @version      3.2.0
+// @description  【🏆B站严选】去掉搜索无关视频/12维视频品质分类/自动翻页：1.支持【标题、-排除、#标签、@UP主】语法筛选（支持简繁） 2.视频品质标签与评分 3.无缝瀑布流、筛选常驻与观看历史封面进度条。
 // @author       Kirosca
 // @match        *://search.bilibili.com/*
 // @icon         https://www.bilibili.com/favicon.ico
@@ -27,14 +27,18 @@
     'use strict';
 
     /**
-     * 【全局架构与核心数据流总览】
-     * 1. 配置与菜单：基于 localStorage 持久化开关，通过 GM_registerMenuCommand 动态维护油猴菜单。
+     * 【全局架构与核心数据流总览 (v3.2.0)】
+     * 1. 配置与菜单：基于 localStorage 持久化开关，通过 GM_registerMenuCommand 动态维护油猴菜单，
+     *    所有菜单切换均配有底部居中轻提示 Toast（深浅模式自适应，支持 sessionStorage 跨刷新补弹）。
      * 2. 语法解析层：从 URL query + hash 提取普通词、-排除词、#Tag词、@UP主词，并做简繁归一化。
      * 3. 数据拦截层：通过 SSR 状态轮询（__pinia / __INITIAL_STATE__）与 fetch 劫持捕获接口数据，
      *    剔除广告条目后将 Tag 与完整互动指标写入 videoTagMap / videoStatMap（有界 LRU 式缓存）。
      * 4. DOM 安检层：MutationObserver + rAF 节流触发 filterDOMElements()，执行五道过滤与封面徽章挂载。
      * 5. 瀑布流引擎：由 WaterfallLifecycle 统一状态机调度，结合 Wbi 签名直连分页接口实现无缝续载。
-     * 6. 品质评价层：12 维象限漏斗判定 + 三层健康度评分模型（底分 + 赛道表现分 + 明码词条加减）。
+     * 6. 品质评价与规则热更新层：12 维象限漏斗判定 + 三层健康度评分模型（底分 + 赛道表现分 + 明码词条加减），
+     *    支持通过 quality-rules.json + 多 CDN 3s 并发竞速与 SWR 缓存外部热更新（支持自动/手动模式切换）。
+     * 7. 观看历史进度层：基于 IndexedDB 按账号 UID 隔离持久化观看历史，支持首次全量/断点续抓与增量同步，
+     *    在视频封面底部渲染已看进度条，未登录手动开启时给出登录提示。
      */
 
     // 0. 窗口隔离：仅限顶层窗口（Top Window）执行，严禁在瀑布流子 iframe 中重复执行脚本与注册菜单
@@ -43,7 +47,7 @@
     }
 
     // ==========================================
-    // 菜单管理与持久化配置（虚化显示 & 筛选常驻 & 无缝瀑布流 & 评价体系）
+    // 菜单管理与持久化配置（语法过滤 & 虚化显示 & 筛选常驻 & 无缝瀑布流 & 品质评价与规则热更新 & 观看历史进度条）
     // ==========================================
     let isDimmed = localStorage.getItem('bili_cleaner_dimmed') !== 'false';
     let isFilterSticky = localStorage.getItem('bili_cleaner_sticky_filter') !== 'false';
@@ -5326,5 +5330,5 @@
         scheduleIdleQualityRulesRefresh();
     }
 
-    console.log('[Bilibili 搜索净化] 3.1.2 已启动。');
+    console.log('[Bilibili 搜索净化] 3.2.0 已启动。');
 })();

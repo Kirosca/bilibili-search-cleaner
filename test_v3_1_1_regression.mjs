@@ -751,4 +751,4 @@ async function runQualityRulesHotReloadTests() {
 runTests();
 await runHistoryAsyncTests();
 await runQualityRulesHotReloadTests();
-console.log('✅ v3.1.2 核心逻辑回归测试全部通过 (8 大模块：语法/WBI/广告/12维品质/三层评分/历史IndexedDB与转义/双份品质算法一致性/品质规则热更新)');
+console.log('✅ v3.2.0 核心逻辑回归测试全部通过 (8 大模块：语法/WBI/广告/12维品质/三层评分/历史IndexedDB与转义/双份品质算法一致性/品质规则热更新)');
