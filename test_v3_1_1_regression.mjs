@@ -162,6 +162,10 @@ function loadUserscriptExports(initialHref = 'https://search.bilibili.com/all?ke
       QUALITY_RULES_SOURCES,
       qualityRulesState,
       normalizeQualityRules,
+      getQualityRulesActionMenuLabel,
+      handleQualityRulesMenuClick,
+      toggleEvalRulesAutoUpdate,
+      scheduleIdleQualityRulesRefresh,
       applyQualityRulesAndRefresh,
       refreshQualityRules,
       SCORE_TIER_BANDS: qualityRulesState.active.tierBands,
@@ -645,11 +649,13 @@ async function runQualityRulesHotReloadTests() {
   const beforeScore = rCtx.computeScoreBreakdown(rCtx.computeQualityMetrics(probeStat), 'q-hall-of-fame');
   assert.equal(beforeScore.base, 68);
 
-  // 8.4 后台静默自动检查（force: false）：3 源并发竞速，最快源胜出并 abort 其余挂起请求，仅落盘缓存、不打扰当前页
+  // 8.4 初始菜单应提示“更新品质规则”；后台静默拉取到新版后应提示“新版就绪”，且当前页不跳变
+  assert.ok(rCtx.getQualityRulesActionMenuLabel().includes('🔄 更新品质规则'), '初始未核对时菜单应显示更新提示');
   const silentRes = await rCtx.refreshQualityRules({ force: false, silent: true });
   assert.equal(silentRes.ok, true);
   assert.equal(silentRes.deferred, true, '自动静默更新应延迟到下次加载生效');
   assert.equal(silentRes.changed, true);
+  assert.ok(rCtx.getQualityRulesActionMenuLabel().includes('🆕 品质规则新版就绪'), '静默下载到新版后菜单应提示新版就绪');
   assert.equal(visitedUrls.length, 3, '并发竞速应同时发起全部 3 个镜像源请求');
   assert.ok(abortedUrls.some((u) => u.includes('cdn.jsdelivr.net')), '胜出后应立即 abort 其余挂起请求');
   assert.equal(visitedUrls.every((u) => !u.includes('?t=')), true, '请求 URL 不应拼接防缓存参数以命中 CDN 边缘缓存');
@@ -661,12 +667,19 @@ async function runQualityRulesHotReloadTests() {
   assert.equal(skippedRes.skipped, true);
   assert.equal(visitedUrls.length, 3, 'TTL 有效期内不应发起新的网络请求');
 
-  // 8.6 手动强制更新（force: true）：立即切换内存规则并在当前页生效
-  const res = await rCtx.refreshQualityRules({ force: true, silent: true });
+  // 8.6 点击“新版就绪”菜单项：0 网络请求直接应用待生效新版，应用后菜单变为“✅ 品质规则已是最新”
+  const applyPendingRes = await rCtx.handleQualityRulesMenuClick();
+  assert.equal(applyPendingRes.ok, true);
+  assert.equal(applyPendingRes.fromPending, true, '点击新版就绪菜单应直接应用已缓存的新版');
+  assert.equal(visitedUrls.length, 3, '应用已缓存新版不应发起新的网络请求');
+  assert.ok(rCtx.getQualityRulesActionMenuLabel().includes('✅ 品质规则已是最新'), '应用完毕后菜单应显示已是最新');
+
+  // 8.7 菜单显示“✅ 已是最新”时，再次点击仍允许强制再查一次远端
+  const res = await rCtx.handleQualityRulesMenuClick();
   assert.equal(res.ok, true);
   assert.equal(res.deferred, false);
-  assert.equal(res.changed, true);
   assert.equal(res.version, '2026.12.14.99');
+  assert.equal(visitedUrls.length, 6, '已是最新状态下点击菜单仍应强制向远端复查一次');
   assert.equal(rCtx.qualityRulesState.source, 'jsDelivr-Fastly');
   assert.equal(
     rCtx.qualityRulesState.active.changelog[0].version,
@@ -674,7 +687,12 @@ async function runQualityRulesHotReloadTests() {
     '热更新后应保留新版本 changelog 记录'
   );
 
-  // 8.7 手动热更新后：新阈值立即生效（播放 30000 < 50000 不再命中殿堂神作；殿堂神作底分变为 75）
+  // 8.8 切换为手动模式后，空闲自动检查应直接跳过，不触发任何后台调度
+  assert.equal(rCtx.scheduleIdleQualityRulesRefresh(), true, '默认自动模式下应允许空闲调度');
+  rCtx.toggleEvalRulesAutoUpdate();
+  assert.equal(rCtx.scheduleIdleQualityRulesRefresh(), false, '切换为手动模式后不应调度后台自动检查');
+
+  // 8.9 热更新后：新阈值立即生效（播放 30000 < 50000 不再命中殿堂神作；殿堂神作底分变为 75）
   const afterQ = rCtx.getQualityQuadrant(probeStat);
   assert.notEqual(afterQ.className, 'q-hall-of-fame', '手动热更新提高殿堂门槛后应即时生效');
   const afterScore = rCtx.computeScoreBreakdown(rCtx.computeQualityMetrics(probeStat), 'q-hall-of-fame');

@@ -60,6 +60,7 @@
     let isEvaluationBadge = localStorage.getItem('bili_cleaner_eval_badge') !== 'false';
     let isEvalFullMode = localStorage.getItem('bili_cleaner_eval_full_mode') !== 'false';
     let isEvalScoreEnabled = localStorage.getItem('bili_cleaner_eval_score') !== 'false';
+    let isEvalRulesAutoUpdate = localStorage.getItem('bili_cleaner_eval_rules_auto') !== 'false';
     let isHistoryProgress = localStorage.getItem('bili_cleaner_history_progress') === 'true';
     let isSyntaxFilter = localStorage.getItem('bili_cleaner_syntax_filter') === 'true';
     // 选中的品质标签筛选集合（多选，空集合代表全部/不限）
@@ -80,6 +81,7 @@
     let evalBadgeMenuId = null;
     let evalModeMenuId = null;
     let evalScoreMenuId = null;
+    let evalRulesAutoMenuId = null;
     let evalRulesMenuId = null;
     let historyProgressMenuId = null;
 
@@ -115,6 +117,10 @@
             if (evalScoreMenuId !== null) {
                 try { GM_unregisterMenuCommand(evalScoreMenuId); } catch (e) {}
                 evalScoreMenuId = null;
+            }
+            if (evalRulesAutoMenuId !== null) {
+                try { GM_unregisterMenuCommand(evalRulesAutoMenuId); } catch (e) {}
+                evalRulesAutoMenuId = null;
             }
             if (evalRulesMenuId !== null) {
                 try { GM_unregisterMenuCommand(evalRulesMenuId); } catch (e) {}
@@ -158,17 +164,38 @@
             const evalScoreLabel = `  ├─ 封面显性评分: ${isEvalScoreEnabled ? '✅ 已开启' : '❌ 已关闭'}`;
             evalScoreMenuId = GM_registerMenuCommand(evalScoreLabel, toggleEvalScore);
 
-            const rulesTag = typeof getQualityRulesVersionTag === 'function' ? getQualityRulesVersionTag() : '内置';
-            const evalRulesLabel = `  └─ 🔄 更新品质规则 (${rulesTag})`;
+            const evalRulesAutoLabel = `  ├─ 规则更新方式: ${isEvalRulesAutoUpdate ? '⏱️ 自动' : '✋ 手动'}`;
+            evalRulesAutoMenuId = GM_registerMenuCommand(evalRulesAutoLabel, toggleEvalRulesAutoUpdate);
+
+            const evalRulesLabel = typeof getQualityRulesActionMenuLabel === 'function'
+                ? `  └─ ${getQualityRulesActionMenuLabel()}`
+                : '  └─ 🔄 更新品质规则 (内置)';
             evalRulesMenuId = GM_registerMenuCommand(evalRulesLabel, () => {
-                if (typeof refreshQualityRules === 'function') {
-                    refreshQualityRules({ force: true, silent: false });
+                if (typeof handleQualityRulesMenuClick === 'function') {
+                    handleQualityRulesMenuClick();
                 }
             });
         }
 
         const historyProgressLabel = `📺 观看历史进度条: ${isHistoryProgress ? '✅ 已开启' : '❌ 已关闭'}`;
         historyProgressMenuId = GM_registerMenuCommand(historyProgressLabel, toggleHistoryProgress);
+    }
+
+    // 切换品质规则更新方式（默认自动；手动模式下不主动发起后台规则请求）
+    function toggleEvalRulesAutoUpdate() {
+        isEvalRulesAutoUpdate = !isEvalRulesAutoUpdate;
+        try {
+            localStorage.setItem('bili_cleaner_eval_rules_auto', String(isEvalRulesAutoUpdate));
+        } catch (e) {}
+        registerMenu();
+        if (typeof showCleanerToast === 'function') {
+            showCleanerToast(isEvalRulesAutoUpdate
+                ? '⏱️ 品质规则更新：已设为自动（每 6 小时静默检查）'
+                : '✋ 品质规则更新：已设为手动（仅点击菜单时联网）');
+        }
+        if (isEvalRulesAutoUpdate && typeof scheduleIdleQualityRulesRefresh === 'function') {
+            scheduleIdleQualityRulesRefresh();
+        }
     }
 
     // 切换搜索语法过滤状态并持久化配置（默认关闭；关闭后停止接口脱壳并保留广告剔除与品质筛选）
@@ -3825,7 +3852,10 @@
         active: normalizeQualityRules(DEFAULT_QUALITY_RULES),
         source: 'builtin',
         fetchedAt: 0,
-        isFetching: false
+        isFetching: false,
+        pendingRaw: null,
+        pendingSource: '',
+        pendingVersion: ''
     };
 
     function getQualityRulesVersionTag() {
@@ -3835,6 +3865,36 @@
         } catch (e) {
             return '内置';
         }
+    }
+
+    function getQualityRulesActionMenuLabel() {
+        try {
+            if (qualityRulesState.pendingRaw && qualityRulesState.pendingVersion) {
+                return `🆕 品质规则新版就绪 (${qualityRulesState.pendingVersion}，点此生效)`;
+            }
+            const verTag = getQualityRulesVersionTag();
+            const isFresh = qualityRulesState.fetchedAt > 0 && (Date.now() - qualityRulesState.fetchedAt) < QUALITY_RULES_TTL_MS;
+            if (isFresh) {
+                return `✅ 品质规则已是最新 (${verTag})`;
+            }
+            return `🔄 更新品质规则 (${verTag})`;
+        } catch (e) {
+            return '🔄 更新品质规则 (内置)';
+        }
+    }
+
+    function handleQualityRulesMenuClick() {
+        if (qualityRulesState.pendingRaw) {
+            const raw = qualityRulesState.pendingRaw;
+            const srcName = qualityRulesState.pendingSource || 'cache';
+            const res = applyQualityRulesAndRefresh(raw, srcName, true);
+            if (res && res.applied && typeof showCleanerToast === 'function') {
+                showCleanerToast(`🏷️ 品质规则已应用至 v${res.version}（${srcName}）`);
+            }
+            return Promise.resolve({ ok: true, fromPending: true, ...res });
+        }
+        // 即便当前显示“已是最新”，点击后仍允许强制再查一次远端
+        return refreshQualityRules({ force: true, silent: false });
     }
 
     function readQualityRulesCache() {
@@ -4039,11 +4099,26 @@
 
         // 后台静默拉取模式：仅落盘缓存、下次加载生效，避免当前页正在浏览的卡片分数/品级突然跳变
         if (!applyImmediately) {
+            if (changed) {
+                qualityRulesState.pendingRaw = rawRules;
+                qualityRulesState.pendingSource = sourceName;
+                qualityRulesState.pendingVersion = normalized.rulesVersion;
+            } else {
+                qualityRulesState.pendingRaw = null;
+                qualityRulesState.pendingSource = '';
+                qualityRulesState.pendingVersion = '';
+            }
+            if (typeof registerMenu === 'function') {
+                registerMenu();
+            }
             return { applied: true, deferred: true, changed, version: normalized.rulesVersion, source: sourceName };
         }
 
         qualityRulesState.active = normalized;
         qualityRulesState.source = sourceName;
+        qualityRulesState.pendingRaw = null;
+        qualityRulesState.pendingSource = '';
+        qualityRulesState.pendingVersion = '';
 
         if (typeof registerMenu === 'function') {
             registerMenu();
@@ -4099,9 +4174,11 @@
         }
     }
 
-    // 延迟到首屏空闲后再发起后台静默检查，不与 B 站首屏接口与封面图争抢带宽与主线程
+    // 延迟到首屏空闲后再发起后台静默检查（仅自动模式下触发），不与 B 站首屏接口与封面图争抢带宽与主线程
     function scheduleIdleQualityRulesRefresh() {
+        if (!isEvalRulesAutoUpdate) return false;
         const trigger = () => {
+            if (!isEvalRulesAutoUpdate) return;
             refreshQualityRules({ force: false, silent: true, applyImmediately: false });
         };
         if (typeof window.requestIdleCallback === 'function') {
@@ -4109,6 +4186,7 @@
         } else {
             setTimeout(trigger, 1500);
         }
+        return true;
     }
 
     initQualityRulesFromCache();
