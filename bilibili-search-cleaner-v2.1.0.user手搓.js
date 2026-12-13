@@ -217,8 +217,8 @@
         registerMenu();
         if (!silent && typeof showCleanerToast === 'function') {
             showCleanerToast(isEvalRulesAutoUpdate
-                ? '🤖 品质规则更新：已设为自动'
-                : '👤 品质规则更新：已设为手动（点击版本号更新）', false, 2200, 'menu:evalRulesAuto');
+                ? '🤖 品质规则更新：自动'
+                : '👤 品质规则更新：手动（点击版本号更新）', false, 2200, 'menu:evalRulesAuto');
         }
         if (isEvalRulesAutoUpdate && typeof scheduleIdleQualityRulesRefresh === 'function') {
             scheduleIdleQualityRulesRefresh();
