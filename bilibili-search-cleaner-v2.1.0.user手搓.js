@@ -196,7 +196,7 @@
         if (!silent && typeof showCleanerToast === 'function') {
             showCleanerToast(isEvalRulesAutoUpdate
                 ? '⏱️ 品质规则更新：已设为自动'
-                : '✋ 品质规则更新：已设为手动（仅点击菜单时联网）');
+                : '✋ 品质规则更新：已设为手动（点击版本号更新）', false, 2200, 'menu:evalRulesAuto');
         }
         if (isEvalRulesAutoUpdate && typeof scheduleIdleQualityRulesRefresh === 'function') {
             scheduleIdleQualityRulesRefresh();
@@ -215,7 +215,7 @@
         });
         filterDOMElements();
         if (!silent && typeof showCleanerToast === 'function') {
-            showCleanerToast(`🗝️ 搜索语法过滤：${isSyntaxFilter ? '已开启' : '已关闭'}`);
+            showCleanerToast(`🗝️ 搜索语法过滤：${isSyntaxFilter ? '已开启' : '已关闭'}`, false, 2200, 'menu:syntax');
         }
     }
 
@@ -256,13 +256,13 @@
                 queuePendingToast(summaryToast);
             }
             if (typeof showCleanerToast === 'function') {
-                showCleanerToast(summaryToast);
+                showCleanerToast(summaryToast, false, 2200, 'menu:all');
             }
             toggleWaterfall({ silent: true });
         } else {
             registerMenu();
             if (typeof showCleanerToast === 'function') {
-                showCleanerToast(summaryToast);
+                showCleanerToast(summaryToast, false, 2200, 'menu:all');
             }
         }
     }
@@ -280,7 +280,7 @@
         });
         filterDOMElements();
         if (!silent && typeof showCleanerToast === 'function') {
-            showCleanerToast(`🏷️ 标签可见范围：${isEvalFullMode ? '📑 全部展示' : '✨ 仅精选'}`);
+            showCleanerToast(`🏷️ 标签可见范围：${isEvalFullMode ? '📑 全部展示' : '✨ 仅精选'}`, false, 2200, 'menu:evalMode');
         }
     }
 
@@ -295,13 +295,16 @@
             if (typeof historyState !== 'undefined') {
                 historyState.abortRequested = true;
             }
+            if (typeof dismissPersistToast === 'function') {
+                dismissPersistToast();
+            }
             document.querySelectorAll('.bili-cover-card__progress').forEach(el => el.remove());
             if (!silent && typeof showCleanerToast === 'function') {
-                showCleanerToast('📺 观看历史进度条：已关闭');
+                showCleanerToast('📺 观看历史进度条：已关闭', false, 2200, 'menu:history');
             }
         } else {
             if (!silent && typeof showCleanerToast === 'function') {
-                showCleanerToast('📺 观看历史进度条：已开启');
+                showCleanerToast('📺 观看历史进度条：已开启', false, 2200, 'menu:history');
             }
             if (typeof startOrResumeHistorySync === 'function') {
                 historyState.abortRequested = false;
@@ -348,7 +351,7 @@
             filterDOMElements();
         }
         if (!silent && typeof showCleanerToast === 'function') {
-            showCleanerToast(`🏷️ 视频品质标签：${isEvaluationBadge ? '已开启' : '已关闭'}`);
+            showCleanerToast(`🏷️ 视频品质标签：${isEvaluationBadge ? '已开启' : '已关闭'}`, false, 2200, 'menu:evalBadge');
         }
     }
 
@@ -374,7 +377,7 @@
         applyEvalScoreState();
         registerMenu();
         if (!silent && typeof showCleanerToast === 'function') {
-            showCleanerToast(`⭐ 封面显性评分：${isEvalScoreEnabled ? '已开启' : '已关闭'}`);
+            showCleanerToast(`⭐ 封面显性评分：${isEvalScoreEnabled ? '已开启' : '已关闭'}`, false, 2200, 'menu:evalScore');
         }
     }
 
@@ -400,7 +403,7 @@
             requestAnimationFrame(() => WaterfallLifecycle.sync('filter'));
         }
         if (!silent && typeof showCleanerToast === 'function') {
-            showCleanerToast(`🌫️ 虚化显示模糊内容：${isDimmed ? '已开启' : '已关闭'}`);
+            showCleanerToast(`🌫️ 虚化显示模糊内容：${isDimmed ? '已开启' : '已关闭'}`, false, 2200, 'menu:dimmed');
         }
     }
 
@@ -412,7 +415,7 @@
         registerMenu();
         applyFilterStickyState();
         if (!silent && typeof showCleanerToast === 'function') {
-            showCleanerToast(`⚓ 搜索筛选常驻：${isFilterSticky ? '已开启' : '已关闭'}`);
+            showCleanerToast(`⚓ 搜索筛选常驻：${isFilterSticky ? '已开启' : '已关闭'}`, false, 2200, 'menu:sticky');
         }
     }
 
@@ -428,7 +431,7 @@
                 queuePendingToast(msg);
             }
             if (typeof showCleanerToast === 'function') {
-                showCleanerToast(msg);
+                showCleanerToast(msg, false, 2200, 'menu:waterfall');
             }
         }
 
@@ -819,10 +822,19 @@
         @keyframes bili-wf-spin {
             to { transform: rotate(360deg); }
         }
-        #bili-cleaner-toast {
+        #bili-cleaner-toast-stack {
             position: fixed;
             bottom: 32px;
             left: 50%;
+            transform: translateX(-50%);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 8px;
+            z-index: 100000;
+            pointer-events: none;
+        }
+        .bili-cleaner-toast {
             max-width: min(92vw, 520px);
             white-space: nowrap;
             overflow: hidden;
@@ -835,29 +847,32 @@
             border-radius: 10px;
             font-size: 13px;
             font-weight: 500;
-            z-index: 100000;
             backdrop-filter: blur(8px);
             pointer-events: none;
             opacity: 0;
-            transform: translate(-50%, 16px);
+            transform: translateY(14px) scale(0.96);
             transition: opacity 0.22s ease, transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
         }
-        body.dark #bili-cleaner-toast,
-        html.night-mode #bili-cleaner-toast {
+        body.dark .bili-cleaner-toast,
+        html.night-mode .bili-cleaner-toast {
             background: rgba(50, 53, 60, 0.95);
             border-color: rgba(255, 255, 255, 0.2);
             box-shadow: 0 10px 28px rgba(0, 0, 0, 0.48);
         }
         @media (prefers-color-scheme: dark) {
-            #bili-cleaner-toast {
+            .bili-cleaner-toast {
                 background: rgba(50, 53, 60, 0.95);
                 border-color: rgba(255, 255, 255, 0.2);
                 box-shadow: 0 10px 28px rgba(0, 0, 0, 0.48);
             }
         }
-        #bili-cleaner-toast.show {
+        .bili-cleaner-toast.show {
             opacity: 1;
-            transform: translate(-50%, 0);
+            transform: translateY(0) scale(1);
+        }
+        .bili-cleaner-toast.hide {
+            opacity: 0;
+            transform: translateY(-6px) scale(0.96);
         }
         #bili-waterfall-badge {
             position: fixed;
@@ -1511,30 +1526,89 @@
         requestAnimationFrame(consumePendingToast);
     }
 
-    // 8. 快捷键支持：'/' 快速聚焦搜索框；'Alt+Q' 切换搜索语法过滤并展示轻量 Toast
-    let toastTimer = null;
-    function showCleanerToast(msg, persist = false, durationMs = 2200) {
-        if (!document.body) return;
-        let toast = document.getElementById('bili-cleaner-toast');
-        if (!toast) {
-            toast = document.createElement('div');
-            toast.id = 'bili-cleaner-toast';
-            document.body.appendChild(toast);
+    // 8. 快捷键支持：'/' 快速聚焦搜索框；'Alt+Q' 切换搜索语法过滤并展示轻量堆叠 Toast
+    const MAX_STACKED_TOASTS = 5;
+    function getToastStackContainer() {
+        if (!document.body) return null;
+        let stack = document.getElementById('bili-cleaner-toast-stack');
+        if (!stack) {
+            stack = document.createElement('div');
+            stack.id = 'bili-cleaner-toast-stack';
+            document.body.appendChild(stack);
+        }
+        return stack;
+    }
+    function removeToastItem(toast) {
+        if (!toast || toast.dataset.removing === '1') return;
+        toast.dataset.removing = '1';
+        if (toast._timer) {
+            clearTimeout(toast._timer);
+            toast._timer = null;
+        }
+        toast.classList.remove('show');
+        toast.classList.add('hide');
+        const cleanup = () => {
+            if (toast.parentNode) toast.parentNode.removeChild(toast);
+        };
+        toast.addEventListener('transitionend', cleanup, { once: true });
+        setTimeout(cleanup, 320);
+    }
+    function dismissPersistToast() {
+        const stack = document.getElementById('bili-cleaner-toast-stack');
+        if (!stack) return;
+        stack.querySelectorAll('.bili-cleaner-toast[data-persist="1"]').forEach(removeToastItem);
+    }
+    function showCleanerToast(msg, persist = false, durationMs = 2200, groupKey = '') {
+        const stack = getToastStackContainer();
+        if (!stack) return;
+
+        // 常驻进度提示（如历史全量抓取）原地更新，不重复堆叠，也不被普通提示覆盖
+        if (persist) {
+            let persistToast = stack.querySelector('.bili-cleaner-toast[data-persist="1"]:not([data-removing="1"])');
+            if (!persistToast) {
+                persistToast = document.createElement('div');
+                persistToast.className = 'bili-cleaner-toast';
+                persistToast.dataset.persist = '1';
+                stack.appendChild(persistToast);
+                void persistToast.offsetWidth;
+                persistToast.classList.add('show');
+            }
+            persistToast.textContent = msg;
+            return;
+        }
+
+        // 同一个菜单开关连续切换时原地更新文案并重置计时，不重复堆叠
+        if (groupKey) {
+            const existing = Array.from(
+                stack.querySelectorAll('.bili-cleaner-toast:not([data-persist="1"]):not([data-removing="1"])')
+            ).find(el => el.dataset.toastKey === groupKey);
+            if (existing) {
+                existing.textContent = msg;
+                if (existing._timer) {
+                    clearTimeout(existing._timer);
+                }
+                existing._timer = setTimeout(() => removeToastItem(existing), durationMs);
+                return;
+            }
+        }
+
+        const transientToasts = Array.from(
+            stack.querySelectorAll('.bili-cleaner-toast:not([data-persist="1"]):not([data-removing="1"])')
+        );
+        while (transientToasts.length >= MAX_STACKED_TOASTS) {
+            removeToastItem(transientToasts.shift());
+        }
+
+        const toast = document.createElement('div');
+        toast.className = 'bili-cleaner-toast';
+        if (groupKey) {
+            toast.dataset.toastKey = groupKey;
         }
         toast.textContent = msg;
-        if (!toast.classList.contains('show')) {
-            void toast.offsetWidth;
-            toast.classList.add('show');
-        }
-        if (toastTimer) {
-            clearTimeout(toastTimer);
-            toastTimer = null;
-        }
-        if (!persist) {
-            toastTimer = setTimeout(() => {
-                toast.classList.remove('show');
-            }, durationMs);
-        }
+        stack.appendChild(toast);
+        void toast.offsetWidth;
+        toast.classList.add('show');
+        toast._timer = setTimeout(() => removeToastItem(toast), durationMs);
     }
 
     // 获取当前页面中的搜索输入框元素
@@ -3964,7 +4038,7 @@
     function getQualityRulesVersionTag() {
         try {
             const ver = qualityRulesState.active?.rulesVersion || DEFAULT_QUALITY_RULES.rulesVersion;
-            return qualityRulesState.source === 'builtin' ? `内置 ${ver}` : `${ver}`;
+            return qualityRulesState.source === 'builtin' ? `内置 v${ver}` : `v${ver}`;
         } catch (e) {
             return '内置';
         }
@@ -3973,7 +4047,7 @@
     function getQualityRulesActionMenuLabel() {
         try {
             if (qualityRulesState.pendingRaw && qualityRulesState.pendingVersion) {
-                return `🆕 品质规则新版就绪 (${qualityRulesState.pendingVersion}，点此生效)`;
+                return `🆕 品质规则新版就绪 (v${qualityRulesState.pendingVersion}，点此生效)`;
             }
             const verTag = getQualityRulesVersionTag();
             const isFresh = qualityRulesState.fetchedAt > 0 && (Date.now() - qualityRulesState.fetchedAt) < QUALITY_RULES_TTL_MS;
@@ -4261,31 +4335,45 @@
 
     // 多源并发竞速拉取最新品质规则（3s 超时，最先返回合法 JSON 者胜出并取消其余请求）
     async function refreshQualityRules({ force = false, silent = true, applyImmediately = force } = {}) {
-        if (qualityRulesState.isFetching) return { ok: false, reason: 'busy' };
+        if (qualityRulesState.isFetching) {
+            if (!silent && typeof showCleanerToast === 'function') {
+                showCleanerToast('⏳ 品质规则更新中……');
+            }
+            return { ok: false, reason: 'busy' };
+        }
         const now = Date.now();
         if (!force && qualityRulesState.fetchedAt > 0 && (now - qualityRulesState.fetchedAt) < QUALITY_RULES_TTL_MS) {
             return { ok: true, skipped: true, version: qualityRulesState.active?.rulesVersion };
         }
 
         qualityRulesState.isFetching = true;
+        const loadingToastAt = !silent ? Date.now() : 0;
+        if (!silent && typeof showCleanerToast === 'function') {
+            showCleanerToast('⏳ 品质规则更新中……');
+        }
+        const showResultToast = (msg) => {
+            if (silent || typeof showCleanerToast !== 'function') return;
+            const waitMs = Math.max(0, 500 - (Date.now() - loadingToastAt));
+            if (waitMs > 0) {
+                setTimeout(() => showCleanerToast(msg), waitMs);
+            } else {
+                showCleanerToast(msg);
+            }
+        };
         try {
             const sources = getQualityRulesSources();
             const { raw, sourceName } = await raceQualityRulesSources(sources, QUALITY_RULES_TIMEOUT_MS);
             const res = applyQualityRulesAndRefresh(raw, sourceName, applyImmediately);
             if (res && res.applied) {
-                if (!silent && typeof showCleanerToast === 'function') {
-                    const statusText = res.changed
-                        ? `已热更新至 v${res.version}`
-                        : `已是最新 v${res.version}`;
-                    showCleanerToast(`🏷️ 品质规则${statusText}`);
-                }
+                const statusText = res.changed
+                    ? `已热更新至 v${res.version}`
+                    : `已是最新 v${res.version}`;
+                showResultToast(`🏷️ 品质规则${statusText}`);
                 return { ok: true, ...res };
             }
             throw new Error('Schema validation failed');
         } catch (err) {
-            if (!silent && typeof showCleanerToast === 'function') {
-                showCleanerToast('⚠️ 品质规则拉取失败，当前继续使用本地规则');
-            }
+            showResultToast('⚠️ 品质规则拉取失败，当前继续使用本地规则');
             return { ok: false, error: err ? String(err.message || err) : 'All sources failed' };
         } finally {
             qualityRulesState.isFetching = false;
@@ -5155,6 +5243,9 @@
                 await historySleep(120 + Math.floor(Math.random() * 80));
             }
         } finally {
+            if (typeof dismissPersistToast === 'function') {
+                dismissPersistToast();
+            }
             await writeChain.catch(() => {});
         }
     }
@@ -5269,7 +5360,7 @@
             const mid = await resolveHistoryMid();
             if (!mid) {
                 if (notifyUnlogged && typeof showCleanerToast === 'function') {
-                    showCleanerToast('📺 观看历史进度条：当前未登录 B 站，登录后将自动同步');
+                    showCleanerToast('📺 观看历史进度条：当前未登录 B 站，登录后将自动同步', false, 2200, 'menu:history');
                 }
                 return;
             }
