@@ -203,7 +203,7 @@
             evalRulesMenuId = unregisterMenuItem(evalRulesMenuId);
         }
 
-        const historyProgressLabel = `🕒 观看历史进度条: ${isHistoryProgress ? '✅ 已开启' : '❌ 已关闭'}`;
+        const historyProgressLabel = `📺 观看历史进度条: ${isHistoryProgress ? '✅ 已开启' : '❌ 已关闭'}`;
         historyProgressMenuId = registerOrUpdateMenuItem(historyProgressMenuId, MENU_IDS.historyProgress, historyProgressLabel, toggleHistoryProgress);
     }
 
@@ -322,11 +322,11 @@
             }
             document.querySelectorAll('.bili-cover-card__progress').forEach(el => el.remove());
             if (!silent && typeof showCleanerToast === 'function') {
-                showCleanerToast('🕒 观看历史进度条：已关闭', false, 2200, 'menu:history');
+                showCleanerToast('📺 观看历史进度条：已关闭', false, 2200, 'menu:history');
             }
         } else {
             if (!silent && typeof showCleanerToast === 'function') {
-                showCleanerToast('🕒 观看历史进度条：已开启', false, 2200, 'menu:history');
+                showCleanerToast('📺 观看历史进度条：已开启', false, 2200, 'menu:history');
             }
             if (typeof startOrResumeHistorySync === 'function') {
                 historyState.abortRequested = false;
@@ -5382,7 +5382,7 @@
             const mid = await resolveHistoryMid();
             if (!mid) {
                 if (notifyUnlogged && typeof showCleanerToast === 'function') {
-                    showCleanerToast('🕒 观看历史进度条：当前未登录 B 站，登录后将自动同步', false, 2200, 'menu:history');
+                    showCleanerToast('📺 观看历史进度条：当前未登录 B 站，登录后将自动同步', false, 2200, 'menu:history');
                 }
                 return;
             }
