@@ -568,6 +568,7 @@ async function runQualityRulesHotReloadTests() {
   const fileRules = JSON.parse(fs.readFileSync(rulesFilePath, 'utf8'));
 
   const visitedUrls = [];
+  const abortedUrls = [];
   const remoteRules = structuredClone(fileRules);
   remoteRules.rulesVersion = '2026.12.14.99';
   remoteRules.tierBands['q-hall-of-fame'].base = 75;
@@ -576,19 +577,22 @@ async function runQualityRulesHotReloadTests() {
   const rCtx = loadUserscriptExports('https://search.bilibili.com/all?keyword=Rust', {
     GM_xmlhttpRequest(opts) {
       visitedUrls.push(opts.url);
+      assert.equal(opts.timeout, 3000, '单源超时应为 3000ms');
       if (opts.url.includes('cdn.jsdmirror.com')) {
-        // 模拟第一国内镜像超时，验证自动降级到第二国内源
+        // 模拟第 1 源超时
         queueMicrotask(() => opts.ontimeout && opts.ontimeout());
-        return;
+        return { abort() { abortedUrls.push(opts.url); } };
       }
       if (opts.url.includes('fastly.jsdelivr.net')) {
+        // 模拟第 2 源最快返回合法 JSON 胜出
         queueMicrotask(() => opts.onload && opts.onload({
           status: 200,
           responseText: JSON.stringify(remoteRules),
         }));
-        return;
+        return { abort() { abortedUrls.push(opts.url); } };
       }
-      queueMicrotask(() => opts.onerror && opts.onerror());
+      // 模拟第 3 源仍挂起，应在第 2 源胜出后被立即 abort
+      return { abort() { abortedUrls.push(opts.url); } };
     },
   });
 
@@ -599,9 +603,10 @@ async function runQualityRulesHotReloadTests() {
     'quality-rules.json 必须与脚本内置 DEFAULT_QUALITY_RULES 保持完全一致'
   );
   assert.ok(rCtx.QUALITY_RULES_SOURCES[0].url.includes('cdn.jsdmirror.com'), '首选源应为国内 jsdMirror');
-  assert.ok(
+  assert.equal(
     rCtx.QUALITY_RULES_SOURCES.some((s) => s.url.includes('raw.githubusercontent.com')),
-    '应保留 GitHub Raw 保底源'
+    false,
+    '不应包含国内不可直连的 raw.githubusercontent.com 源'
   );
 
   // 8.2 非法 schemaVersion / 损坏正则 / 非有限数字应安全拒绝或回退默认值
@@ -628,24 +633,35 @@ async function runQualityRulesHotReloadTests() {
   const beforeScore = rCtx.computeScoreBreakdown(rCtx.computeQualityMetrics(probeStat), 'q-hall-of-fame');
   assert.equal(beforeScore.base, 68);
 
-  // 8.4 触发多源拉取：第 1 源超时后自动切到第 2 源并立即热生效
-  const res = await rCtx.refreshQualityRules({ force: true, silent: true });
-  assert.equal(res.ok, true);
-  assert.equal(res.changed, true);
-  assert.equal(res.version, '2026.12.14.99');
-  assert.equal(visitedUrls.length, 2, '第 1 源超时后应自动降级到第 2 源并立即停止');
-  assert.equal(rCtx.qualityRulesState.source, 'jsDelivr-Fastly');
+  // 8.4 后台静默自动检查（force: false）：3 源并发竞速，最快源胜出并 abort 其余挂起请求，仅落盘缓存、不打扰当前页
+  const silentRes = await rCtx.refreshQualityRules({ force: false, silent: true });
+  assert.equal(silentRes.ok, true);
+  assert.equal(silentRes.deferred, true, '自动静默更新应延迟到下次加载生效');
+  assert.equal(silentRes.changed, true);
+  assert.equal(visitedUrls.length, 3, '并发竞速应同时发起全部 3 个镜像源请求');
+  assert.ok(abortedUrls.some((u) => u.includes('cdn.jsdelivr.net')), '胜出后应立即 abort 其余挂起请求');
+  assert.equal(visitedUrls.every((u) => !u.includes('?t=')), true, '请求 URL 不应拼接防缓存参数以命中 CDN 边缘缓存');
+  assert.equal(rCtx.getQualityQuadrant(probeStat).className, 'q-hall-of-fame', '静默更新不应导致当前页已渲染卡片跳变');
+  assert.equal(rCtx.computeScoreBreakdown(rCtx.computeQualityMetrics(probeStat), 'q-hall-of-fame').base, 68);
 
-  // 8.5 热更新后：新阈值立即生效（播放 30000 < 50000 不再命中殿堂神作；殿堂神作底分变为 75）
-  const afterQ = rCtx.getQualityQuadrant(probeStat);
-  assert.notEqual(afterQ.className, 'q-hall-of-fame', '热更新提高殿堂门槛后应即时生效');
-  const afterScore = rCtx.computeScoreBreakdown(rCtx.computeQualityMetrics(probeStat), 'q-hall-of-fame');
-  assert.equal(afterScore.base, 75, '热更新修改底分后应即时生效');
-
-  // 8.6 TTL 内非强制调用应跳过网络请求
+  // 8.5 TTL 内非强制调用应跳过网络请求
   const skippedRes = await rCtx.refreshQualityRules({ force: false, silent: true });
   assert.equal(skippedRes.skipped, true);
-  assert.equal(visitedUrls.length, 2, 'TTL 有效期内不应发起新的网络请求');
+  assert.equal(visitedUrls.length, 3, 'TTL 有效期内不应发起新的网络请求');
+
+  // 8.6 手动强制更新（force: true）：立即切换内存规则并在当前页生效
+  const res = await rCtx.refreshQualityRules({ force: true, silent: true });
+  assert.equal(res.ok, true);
+  assert.equal(res.deferred, false);
+  assert.equal(res.changed, true);
+  assert.equal(res.version, '2026.12.14.99');
+  assert.equal(rCtx.qualityRulesState.source, 'jsDelivr-Fastly');
+
+  // 8.7 手动热更新后：新阈值立即生效（播放 30000 < 50000 不再命中殿堂神作；殿堂神作底分变为 75）
+  const afterQ = rCtx.getQualityQuadrant(probeStat);
+  assert.notEqual(afterQ.className, 'q-hall-of-fame', '手动热更新提高殿堂门槛后应即时生效');
+  const afterScore = rCtx.computeScoreBreakdown(rCtx.computeQualityMetrics(probeStat), 'q-hall-of-fame');
+  assert.equal(afterScore.base, 75, '手动热更新修改底分后应即时生效');
 }
 
 runTests();

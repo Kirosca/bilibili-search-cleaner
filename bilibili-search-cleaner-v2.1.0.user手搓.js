@@ -18,7 +18,6 @@
 // @connect      cdn.jsdmirror.com
 // @connect      fastly.jsdelivr.net
 // @connect      cdn.jsdelivr.net
-// @connect      raw.githubusercontent.com
 // @license      MIT
 // ==/UserScript==
 
@@ -3503,14 +3502,13 @@
     const QUALITY_RULES_CACHE_KEY = 'bili_cleaner_quality_rules_cache_v1';
     const QUALITY_RULES_CUSTOM_URL_KEY = 'bili_cleaner_quality_rules_custom_url';
     const QUALITY_RULES_TTL_MS = 6 * 60 * 60 * 1000; // 6 小时自动静默检查一次
-    const QUALITY_RULES_TIMEOUT_MS = 6000;
+    const QUALITY_RULES_TIMEOUT_MS = 3000;
 
-    // 多源地址按国内可用性优先排序：国内镜像 -> jsDelivr Fastly -> jsDelivr 主站 -> GitHub Raw 保底
+    // 多源地址按国内可用性优先排序：国内镜像 -> jsDelivr Fastly -> jsDelivr 主站
     const QUALITY_RULES_SOURCES = [
         { name: 'jsdMirror(国内)', url: 'https://cdn.jsdmirror.com/gh/Kirosca/bilibili-search-cleaner@main/quality-rules.json' },
         { name: 'jsDelivr-Fastly', url: 'https://fastly.jsdelivr.net/gh/Kirosca/bilibili-search-cleaner@main/quality-rules.json' },
-        { name: 'jsDelivr', url: 'https://cdn.jsdelivr.net/gh/Kirosca/bilibili-search-cleaner@main/quality-rules.json' },
-        { name: 'GitHub-Raw', url: 'https://raw.githubusercontent.com/Kirosca/bilibili-search-cleaner/main/quality-rules.json' }
+        { name: 'jsDelivr', url: 'https://cdn.jsdelivr.net/gh/Kirosca/bilibili-search-cleaner@main/quality-rules.json' }
     ];
 
     const DEFAULT_QUALITY_RULES = {
@@ -3867,19 +3865,20 @@
     }
 
     function fetchQualityRulesFromUrl(url, timeoutMs = QUALITY_RULES_TIMEOUT_MS) {
-        const bustUrl = `${url}${url.includes('?') ? '&' : '?'}t=${Math.floor(Date.now() / 60000)}`;
+        // 保持干净 URL 以命中 jsdMirror / jsDelivr 边缘缓存，并返回 abort 句柄供并发竞速取消慢请求
         if (typeof GM_xmlhttpRequest === 'function') {
-            return new Promise((resolve, reject) => {
-                let settled = false;
+            let reqHandle = null;
+            let settled = false;
+            const promise = new Promise((resolve, reject) => {
                 const done = (fn, val) => {
                     if (settled) return;
                     settled = true;
                     fn(val);
                 };
                 try {
-                    GM_xmlhttpRequest({
+                    reqHandle = GM_xmlhttpRequest({
                         method: 'GET',
-                        url: bustUrl,
+                        url,
                         timeout: timeoutMs,
                         headers: { Accept: 'application/json' },
                         onload(resp) {
@@ -3904,33 +3903,117 @@
                     done(reject, e);
                 }
             });
+            return {
+                promise,
+                abort() {
+                    if (settled) return;
+                    settled = true;
+                    try {
+                        if (reqHandle && typeof reqHandle.abort === 'function') {
+                            reqHandle.abort();
+                        }
+                    } catch (e) {}
+                }
+            };
         }
         if (typeof fetch === 'function') {
-            return fetch(bustUrl, { cache: 'no-store' }).then((resp) => {
-                if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-                return resp.json();
-            });
+            const controller = typeof AbortController === 'function' ? new AbortController() : null;
+            let timerId = null;
+            if (controller) {
+                timerId = setTimeout(() => {
+                    try { controller.abort(); } catch (e) {}
+                }, timeoutMs);
+            }
+            const promise = fetch(url, controller ? { signal: controller.signal } : undefined)
+                .then((resp) => {
+                    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+                    return resp.json();
+                })
+                .finally(() => {
+                    if (timerId !== null) clearTimeout(timerId);
+                });
+            return {
+                promise,
+                abort() {
+                    if (timerId !== null) clearTimeout(timerId);
+                    try {
+                        if (controller) controller.abort();
+                    } catch (e) {}
+                }
+            };
         }
-        return Promise.reject(new Error('No HTTP client available'));
+        return {
+            promise: Promise.reject(new Error('No HTTP client available')),
+            abort() {}
+        };
     }
 
-    function applyQualityRulesAndRefresh(rawRules, sourceName = 'remote') {
+    // 多源并发竞速：谁最先返回合法 Schema JSON 即胜出，并立即 abort 其余挂起请求
+    function raceQualityRulesSources(sources, timeoutMs = QUALITY_RULES_TIMEOUT_MS) {
+        if (!Array.isArray(sources) || sources.length === 0) {
+            return Promise.reject(new Error('No quality rules sources configured'));
+        }
+        return new Promise((resolve, reject) => {
+            const tasks = [];
+            let finished = false;
+            let failedCount = 0;
+            let lastErr = null;
+
+            const abortOthers = (winnerIdx) => {
+                for (let j = 0; j < tasks.length; j++) {
+                    if (j !== winnerIdx && tasks[j] && typeof tasks[j].abort === 'function') {
+                        tasks[j].abort();
+                    }
+                }
+            };
+
+            sources.forEach((src, idx) => {
+                const task = fetchQualityRulesFromUrl(src.url, timeoutMs);
+                tasks[idx] = task;
+                task.promise.then((raw) => {
+                    if (finished) return;
+                    if (!normalizeQualityRules(raw)) {
+                        throw new Error('Schema validation failed');
+                    }
+                    finished = true;
+                    abortOthers(idx);
+                    resolve({ raw, sourceName: src.name });
+                }).catch((err) => {
+                    if (finished) return;
+                    lastErr = err;
+                    failedCount++;
+                    if (failedCount >= sources.length) {
+                        finished = true;
+                        reject(lastErr || new Error('All sources failed'));
+                    }
+                });
+            });
+        });
+    }
+
+    function applyQualityRulesAndRefresh(rawRules, sourceName = 'remote', applyImmediately = true) {
         const normalized = normalizeQualityRules(rawRules);
         if (!normalized) return false;
         const prevVer = qualityRulesState.active?.rulesVersion || '';
         const prevSerialized = JSON.stringify(qualityRulesState.active);
         const nextSerialized = JSON.stringify(normalized);
         const changed = prevVer !== normalized.rulesVersion || prevSerialized !== nextSerialized;
+        const now = Date.now();
 
-        qualityRulesState.active = normalized;
-        qualityRulesState.source = sourceName;
-        qualityRulesState.fetchedAt = Date.now();
-
+        qualityRulesState.fetchedAt = now;
         writeQualityRulesCache({
             rules: rawRules,
             source: sourceName,
-            fetchedAt: qualityRulesState.fetchedAt
+            fetchedAt: now
         });
+
+        // 后台静默拉取模式：仅落盘缓存、下次加载生效，避免当前页正在浏览的卡片分数/品级突然跳变
+        if (!applyImmediately) {
+            return { applied: true, deferred: true, changed, version: normalized.rulesVersion, source: sourceName };
+        }
+
+        qualityRulesState.active = normalized;
+        qualityRulesState.source = sourceName;
 
         if (typeof registerMenu === 'function') {
             registerMenu();
@@ -3950,11 +4033,11 @@
                 filterDOMElements();
             }
         }
-        return { applied: true, changed, version: normalized.rulesVersion, source: sourceName };
+        return { applied: true, deferred: false, changed, version: normalized.rulesVersion, source: sourceName };
     }
 
-    // 多源自动降级拉取最新品质规则（国内镜像优先，GitHub 保底）
-    async function refreshQualityRules({ force = false, silent = true } = {}) {
+    // 多源并发竞速拉取最新品质规则（3s 超时，最先返回合法 JSON 者胜出并取消其余请求）
+    async function refreshQualityRules({ force = false, silent = true, applyImmediately = force } = {}) {
         if (qualityRulesState.isFetching) return { ok: false, reason: 'busy' };
         const now = Date.now();
         if (!force && qualityRulesState.fetchedAt > 0 && (now - qualityRulesState.fetchedAt) < QUALITY_RULES_TTL_MS) {
@@ -3964,32 +4047,37 @@
         qualityRulesState.isFetching = true;
         try {
             const sources = getQualityRulesSources();
-            let lastErr = null;
-            for (let i = 0; i < sources.length; i++) {
-                const src = sources[i];
-                try {
-                    const raw = await fetchQualityRulesFromUrl(src.url, QUALITY_RULES_TIMEOUT_MS);
-                    const res = applyQualityRulesAndRefresh(raw, src.name);
-                    if (res && res.applied) {
-                        if (!silent && typeof showCleanerToast === 'function') {
-                            const statusText = res.changed
-                                ? `已热更新至 v${res.version}（${src.name}）`
-                                : `已是最新规则 v${res.version}（${src.name}）`;
-                            showCleanerToast(`🏷️ 品质规则${statusText}`);
-                        }
-                        return { ok: true, ...res };
-                    }
-                    lastErr = new Error('Schema validation failed');
-                } catch (err) {
-                    lastErr = err;
+            const { raw, sourceName } = await raceQualityRulesSources(sources, QUALITY_RULES_TIMEOUT_MS);
+            const res = applyQualityRulesAndRefresh(raw, sourceName, applyImmediately);
+            if (res && res.applied) {
+                if (!silent && typeof showCleanerToast === 'function') {
+                    const statusText = res.changed
+                        ? `已热更新至 v${res.version}（${sourceName}）`
+                        : `已是最新规则 v${res.version}（${sourceName}）`;
+                    showCleanerToast(`🏷️ 品质规则${statusText}`);
                 }
+                return { ok: true, ...res };
             }
+            throw new Error('Schema validation failed');
+        } catch (err) {
             if (!silent && typeof showCleanerToast === 'function') {
                 showCleanerToast('⚠️ 品质规则拉取失败，当前继续使用本地规则');
             }
-            return { ok: false, error: lastErr ? String(lastErr.message || lastErr) : 'All sources failed' };
+            return { ok: false, error: err ? String(err.message || err) : 'All sources failed' };
         } finally {
             qualityRulesState.isFetching = false;
+        }
+    }
+
+    // 延迟到首屏空闲后再发起后台静默检查，不与 B 站首屏接口与封面图争抢带宽与主线程
+    function scheduleIdleQualityRulesRefresh() {
+        const trigger = () => {
+            refreshQualityRules({ force: false, silent: true, applyImmediately: false });
+        };
+        if (typeof window.requestIdleCallback === 'function') {
+            window.requestIdleCallback(trigger, { timeout: 4000 });
+        } else {
+            setTimeout(trigger, 1500);
         }
     }
 
@@ -4999,15 +5087,15 @@
         }
     });
 
-    // 等待 DOM 就绪后启动历史同步与品质规则静默热更新，避免阻塞 @run-at document-start 阶段的首屏脚本初始化
+    // 等待 DOM 就绪后启动历史同步与品质规则空闲静默检查，避免阻塞 @run-at document-start 阶段的首屏脚本初始化
     if (document.readyState === 'loading') {
         window.addEventListener('DOMContentLoaded', () => {
             startOrResumeHistorySync();
-            refreshQualityRules({ force: false, silent: true });
+            scheduleIdleQualityRulesRefresh();
         }, { once: true });
     } else {
         startOrResumeHistorySync();
-        refreshQualityRules({ force: false, silent: true });
+        scheduleIdleQualityRulesRefresh();
     }
 
     console.log('[Bilibili 搜索净化] 3.1.2 已启动。');
