@@ -69,6 +69,7 @@ function loadUserscriptExports(initialHref = 'https://search.bilibili.com/all?ke
     }
   }
 
+  const gmStore = new Map(Object.entries(overrides.gmStorageInit || {}));
   const sandbox = {
     console: { log: noop, warn: noop, error: noop },
     URL,
@@ -98,6 +99,9 @@ function loadUserscriptExports(initialHref = 'https://search.bilibili.com/all?ke
     localStorage: storageMock,
     GM_registerMenuCommand: () => 1,
     GM_unregisterMenuCommand: noop,
+    GM_getValue: (k, def) => (gmStore.has(k) ? gmStore.get(k) : def),
+    GM_setValue: (k, v) => gmStore.set(k, v),
+    GM_xmlhttpRequest: overrides.GM_xmlhttpRequest,
     MutationObserver: class {
       observe() {}
       disconnect() {}
@@ -154,7 +158,13 @@ function loadUserscriptExports(initialHref = 'https://search.bilibili.com/all?ke
       computeScoreBreakdown,
       computeHealthScore,
       getQualityQuadrant,
-      SCORE_TIER_BANDS,
+      DEFAULT_QUALITY_RULES,
+      QUALITY_RULES_SOURCES,
+      qualityRulesState,
+      normalizeQualityRules,
+      applyQualityRulesAndRefresh,
+      refreshQualityRules,
+      SCORE_TIER_BANDS: qualityRulesState.active.tierBands,
       QUALITY_CATEGORY_KEYS,
       escapeHtml,
       sanitizeHighlightTitle,
@@ -550,6 +560,95 @@ async function runHistoryAsyncTests() {
   }
 }
 
+// ==========================================
+// 模块 8：品质规则热更新（JSON 同步性 / Schema 安全校验 / 多源国内优先降级 / 热切换生效）
+// ==========================================
+async function runQualityRulesHotReloadTests() {
+  const rulesFilePath = path.resolve(process.cwd(), 'quality-rules.json');
+  const fileRules = JSON.parse(fs.readFileSync(rulesFilePath, 'utf8'));
+
+  const visitedUrls = [];
+  const remoteRules = structuredClone(fileRules);
+  remoteRules.rulesVersion = '2026.12.14.99';
+  remoteRules.tierBands['q-hall-of-fame'].base = 75;
+  remoteRules.quadrants.hallOfFameMinPlay = 50000;
+
+  const rCtx = loadUserscriptExports('https://search.bilibili.com/all?keyword=Rust', {
+    GM_xmlhttpRequest(opts) {
+      visitedUrls.push(opts.url);
+      if (opts.url.includes('cdn.jsdmirror.com')) {
+        // 模拟第一国内镜像超时，验证自动降级到第二国内源
+        queueMicrotask(() => opts.ontimeout && opts.ontimeout());
+        return;
+      }
+      if (opts.url.includes('fastly.jsdelivr.net')) {
+        queueMicrotask(() => opts.onload && opts.onload({
+          status: 200,
+          responseText: JSON.stringify(remoteRules),
+        }));
+        return;
+      }
+      queueMicrotask(() => opts.onerror && opts.onerror());
+    },
+  });
+
+  // 8.1 根目录 quality-rules.json 与脚本内置 DEFAULT_QUALITY_RULES 完全一致
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(rCtx.DEFAULT_QUALITY_RULES)),
+    fileRules,
+    'quality-rules.json 必须与脚本内置 DEFAULT_QUALITY_RULES 保持完全一致'
+  );
+  assert.ok(rCtx.QUALITY_RULES_SOURCES[0].url.includes('cdn.jsdmirror.com'), '首选源应为国内 jsdMirror');
+  assert.ok(
+    rCtx.QUALITY_RULES_SOURCES.some((s) => s.url.includes('raw.githubusercontent.com')),
+    '应保留 GitHub Raw 保底源'
+  );
+
+  // 8.2 非法 schemaVersion / 损坏正则 / 非有限数字应安全拒绝或回退默认值
+  assert.equal(rCtx.normalizeQualityRules({ schemaVersion: 999 }), null, '不兼容 schemaVersion 应返回 null');
+  assert.equal(rCtx.normalizeQualityRules(null), null, '空输入应返回 null');
+  const sanitized = rCtx.normalizeQualityRules({
+    schemaVersion: 1,
+    rulesVersion: '2026.12.14.bad',
+    zones: { hardcoreBoost: { source: '[unclosed', flags: '' } },
+    scoreModel: { likeSatK: -1, smoothPlayPrior: 'NaN' },
+    tierBands: { 'q-hall-of-fame': { base: NaN, min: 99, max: 10 } },
+  });
+  assert.ok(sanitized, '部分字段损坏时仍应安全合并返回');
+  assert.equal(sanitized.scoreModel.likeSatK, 0.06, '非法饱和系数应回退默认值');
+  assert.equal(sanitized.scoreModel.smoothPlayPrior, 2000, '非法先验值应回退默认值');
+  assert.equal(sanitized.tierBands['q-hall-of-fame'].base, 68, 'NaN 底分应回退默认值');
+  assert.equal(sanitized.tierBands['q-hall-of-fame'].min, 68, 'min > max 区间应回退默认值');
+  assert.equal(sanitized.compiledZones.hardcoreBoost.test('编程'), true, '非法正则应回退默认正则');
+
+  // 8.3 热更新前：播放 30000 的高赞藏长视频应命中殿堂神作且底分 68
+  const probeStat = { play: 30000, like: 3000, favorites: 1500, danmaku: 100, review: 80, duration: '10:00' };
+  const beforeQ = rCtx.getQualityQuadrant(probeStat);
+  assert.equal(beforeQ.className, 'q-hall-of-fame');
+  const beforeScore = rCtx.computeScoreBreakdown(rCtx.computeQualityMetrics(probeStat), 'q-hall-of-fame');
+  assert.equal(beforeScore.base, 68);
+
+  // 8.4 触发多源拉取：第 1 源超时后自动切到第 2 源并立即热生效
+  const res = await rCtx.refreshQualityRules({ force: true, silent: true });
+  assert.equal(res.ok, true);
+  assert.equal(res.changed, true);
+  assert.equal(res.version, '2026.12.14.99');
+  assert.equal(visitedUrls.length, 2, '第 1 源超时后应自动降级到第 2 源并立即停止');
+  assert.equal(rCtx.qualityRulesState.source, 'jsDelivr-Fastly');
+
+  // 8.5 热更新后：新阈值立即生效（播放 30000 < 50000 不再命中殿堂神作；殿堂神作底分变为 75）
+  const afterQ = rCtx.getQualityQuadrant(probeStat);
+  assert.notEqual(afterQ.className, 'q-hall-of-fame', '热更新提高殿堂门槛后应即时生效');
+  const afterScore = rCtx.computeScoreBreakdown(rCtx.computeQualityMetrics(probeStat), 'q-hall-of-fame');
+  assert.equal(afterScore.base, 75, '热更新修改底分后应即时生效');
+
+  // 8.6 TTL 内非强制调用应跳过网络请求
+  const skippedRes = await rCtx.refreshQualityRules({ force: false, silent: true });
+  assert.equal(skippedRes.skipped, true);
+  assert.equal(visitedUrls.length, 2, 'TTL 有效期内不应发起新的网络请求');
+}
+
 runTests();
 await runHistoryAsyncTests();
-console.log('✅ v3.1.2 核心逻辑回归测试全部通过 (7 大模块：语法/WBI/广告/12维品质/三层评分/历史IndexedDB与转义/双份品质算法一致性)');
+await runQualityRulesHotReloadTests();
+console.log('✅ v3.1.2 核心逻辑回归测试全部通过 (8 大模块：语法/WBI/广告/12维品质/三层评分/历史IndexedDB与转义/双份品质算法一致性/品质规则热更新)');

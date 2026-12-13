@@ -11,7 +11,14 @@
 // @run-at       document-start
 // @grant        GM_registerMenuCommand
 // @grant        GM_unregisterMenuCommand
+// @grant        GM_xmlhttpRequest
+// @grant        GM_getValue
+// @grant        GM_setValue
 // @grant        unsafeWindow
+// @connect      cdn.jsdmirror.com
+// @connect      fastly.jsdelivr.net
+// @connect      cdn.jsdelivr.net
+// @connect      raw.githubusercontent.com
 // @license      MIT
 // ==/UserScript==
 
@@ -74,6 +81,7 @@
     let evalBadgeMenuId = null;
     let evalModeMenuId = null;
     let evalScoreMenuId = null;
+    let evalRulesMenuId = null;
     let historyProgressMenuId = null;
 
     // 注册与更新油猴菜单命令
@@ -109,6 +117,10 @@
                 try { GM_unregisterMenuCommand(evalScoreMenuId); } catch (e) {}
                 evalScoreMenuId = null;
             }
+            if (evalRulesMenuId !== null) {
+                try { GM_unregisterMenuCommand(evalRulesMenuId); } catch (e) {}
+                evalRulesMenuId = null;
+            }
             if (historyProgressMenuId !== null) {
                 try { GM_unregisterMenuCommand(historyProgressMenuId); } catch (e) {}
                 historyProgressMenuId = null;
@@ -139,13 +151,21 @@
         const evalBadgeLabel = `🏷️ 视频品质标签: ${isEvaluationBadge ? '✅ 已开启' : '❌ 已关闭'}`;
         evalBadgeMenuId = GM_registerMenuCommand(evalBadgeLabel, toggleEvaluationBadge);
 
-        // 二级级联子菜单：仅在品质标签开启时展示显示范围与显性评分开关
+        // 二级级联子菜单：仅在品质标签开启时展示显示范围、显性评分与规则热更新
         if (isEvaluationBadge) {
             const evalModeLabel = `  ├─ 标签可见范围: ${isEvalFullMode ? '📑 全部展示' : '✨ 仅精选'}`;
             evalModeMenuId = GM_registerMenuCommand(evalModeLabel, toggleEvalMode);
 
-            const evalScoreLabel = `  └─ 封面显性评分: ${isEvalScoreEnabled ? '✅ 已开启' : '❌ 已关闭'}`;
+            const evalScoreLabel = `  ├─ 封面显性评分: ${isEvalScoreEnabled ? '✅ 已开启' : '❌ 已关闭'}`;
             evalScoreMenuId = GM_registerMenuCommand(evalScoreLabel, toggleEvalScore);
+
+            const rulesTag = typeof getQualityRulesVersionTag === 'function' ? getQualityRulesVersionTag() : '内置';
+            const evalRulesLabel = `  └─ 🔄 更新品质规则 (${rulesTag})`;
+            evalRulesMenuId = GM_registerMenuCommand(evalRulesLabel, () => {
+                if (typeof refreshQualityRules === 'function') {
+                    refreshQualityRules({ force: true, silent: false });
+                }
+            });
         }
 
         const historyProgressLabel = `📺 观看历史进度条: ${isHistoryProgress ? '✅ 已开启' : '❌ 已关闭'}`;
@@ -3476,8 +3496,509 @@
         return { play, like: 0, favorites: 0, danmaku, duration, review: 0, isPartial: true };
     }
 
+    // ==========================================
+    // 11.1 视频品质与打分规则热更新引擎（SWR 缓存 + 国内多源自动降级 + Schema 安全校验）
+    // ==========================================
+    const QUALITY_RULES_SCHEMA_VERSION = 1;
+    const QUALITY_RULES_CACHE_KEY = 'bili_cleaner_quality_rules_cache_v1';
+    const QUALITY_RULES_CUSTOM_URL_KEY = 'bili_cleaner_quality_rules_custom_url';
+    const QUALITY_RULES_TTL_MS = 6 * 60 * 60 * 1000; // 6 小时自动静默检查一次
+    const QUALITY_RULES_TIMEOUT_MS = 6000;
+
+    // 多源地址按国内可用性优先排序：国内镜像 -> jsDelivr Fastly -> jsDelivr 主站 -> GitHub Raw 保底
+    const QUALITY_RULES_SOURCES = [
+        { name: 'jsdMirror(国内)', url: 'https://cdn.jsdmirror.com/gh/Kirosca/bilibili-search-cleaner@main/quality-rules.json' },
+        { name: 'jsDelivr-Fastly', url: 'https://fastly.jsdelivr.net/gh/Kirosca/bilibili-search-cleaner@main/quality-rules.json' },
+        { name: 'jsDelivr', url: 'https://cdn.jsdelivr.net/gh/Kirosca/bilibili-search-cleaner@main/quality-rules.json' },
+        { name: 'GitHub-Raw', url: 'https://raw.githubusercontent.com/Kirosca/bilibili-search-cleaner/main/quality-rules.json' }
+    ];
+
+    const DEFAULT_QUALITY_RULES = {
+        schemaVersion: QUALITY_RULES_SCHEMA_VERSION,
+        rulesVersion: '2026.12.13.1',
+        updatedAt: '2026-12-13T21:45:00+08:00',
+        description: 'Bilibili 搜索净化 - 视频品质及三层健康度评分热更新规则表',
+        metrics: {
+            durBaseMinutes: 5.0,
+            durFactorMin: 0.4,
+            durFactorMax: 2.0,
+            playFactorThreshold: 50000,
+            playFactorStep: 0.2,
+            playFactorMax: 1.6
+        },
+        tracks: {
+            default: { like: 0.5, fav: 0.35, dm: 0.15, review: 0, noDurPenalty: false },
+            hardcoreZoneDefault: { like: 0.45, fav: 0.5, dm: 0.05, review: 0, noDurPenalty: false },
+            byClass: {
+                'q-hardcore': { like: 0.35, fav: 0.55, dm: 0.1, review: 0, noDurPenalty: false },
+                'q-viral-short': { like: 0.55, fav: 0.25, dm: 0.2, review: 0, noDurPenalty: true },
+                'q-danmaku-carnival': { like: 0.3, fav: 0.15, dm: 0.55, review: 0, noDurPenalty: false },
+                'q-heated-debate': { like: 0.3, fav: 0.15, dm: 0, review: 0.55, noDurPenalty: false },
+                'q-opinion-storm': { like: 0.3, fav: 0.15, dm: 0.3, review: 0.25, noDurPenalty: false },
+                'q-warning': { like: 0.6, fav: 0.4, dm: 0, review: 0, noBonus: true }
+            }
+        },
+        zones: {
+            hardcoreBoost: {
+                source: '科普|技术|软件|编程|开发|数码|教程|财经|社科|心理|法律|职场|学习|机械|极客|设计|摄影|人文|历史',
+                flags: ''
+            },
+            entertainment: {
+                source: '宅舞|舞蹈|颜值|服饰|时尚|明星|鬼畜|搞笑|日常|运动|萌宠|动物|美食|演奏|翻唱|MAD|MMD|手书',
+                flags: 'i'
+            },
+            tutorialIntent: {
+                source: '教程|教学|攻略|指南|测评|避坑|原理|入门|实操|解析|源码|配置|安装|拆解|复习|考前|笔记|干货',
+                flags: ''
+            },
+            seriesIntent: {
+                source: '合集|全集|全套|保姆级|完整版|从零|一小时',
+                flags: ''
+            }
+        },
+        tierBands: {
+            'q-warning':              { base: 4,  floatMax: 16, min: 0,  max: 20, perfFloor: 0.0,  perfCeil: 0.35 },
+            'q-low-sample':           { base: 20, floatMax: 24, min: 12, max: 48, perfFloor: 0.05, perfCeil: 0.65 },
+            'q-routine':              { base: 22, floatMax: 34, min: 22, max: 58, perfFloor: 0.1,  perfCeil: 0.52 },
+            'q-danmaku-carnival':     { base: 44, floatMax: 28, min: 44, max: 76, perfFloor: 0.25, perfCeil: 0.82 },
+            'q-heated-debate':        { base: 46, floatMax: 28, min: 46, max: 78, perfFloor: 0.25, perfCeil: 0.82 },
+            'q-opinion-storm':        { base: 50, floatMax: 28, min: 50, max: 82, perfFloor: 0.3,  perfCeil: 0.88 },
+            'q-hidden-gem':           { base: 60, floatMax: 22, min: 60, max: 88, perfFloor: 0.32, perfCeil: 0.88 },
+            'q-high-reputation':      { base: 60, floatMax: 22, min: 60, max: 88, perfFloor: 0.32, perfCeil: 0.88 },
+            'q-hardcore':             { base: 60, floatMax: 22, min: 60, max: 88, perfFloor: 0.32, perfCeil: 0.88 },
+            'q-balanced-masterpiece': { base: 62, floatMax: 22, min: 62, max: 90, perfFloor: 0.36, perfCeil: 0.9 },
+            'q-viral-short':          { base: 60, floatMax: 22, min: 60, max: 88, perfFloor: 0.32, perfCeil: 0.88 },
+            'q-hall-of-fame':         { base: 68, floatMax: 22, min: 68, max: 98, perfFloor: 0.5,  perfCeil: 0.96 }
+        },
+        scoreModel: {
+            smoothPlayPrior: 2000,
+            smoothLikePrior: 40,
+            smoothFavPrior: 20,
+            likeSatK: 0.06,
+            favSatK: 0.035,
+            dmSatK: 18,
+            reviewSatK: 0.006,
+            highBaseThreshold: 50,
+            highBaseGamma: 1.15,
+            lowBaseGamma: 0.9,
+            maxBonusTotal: 12
+        },
+        bonuses: {
+            tripleFull: { minLikeRatio: 0.1, minFavRatio: 0.05, delta: 3 },
+            topReputation: { minLikeRatio: 0.15, minLike: 1000, delta: 3 },
+            topFavRatio: { minFavRatio: 0.08, minFavorites: 300, delta: 3 },
+            treasuredGuide: { minFavLikeRatio: 1.2, minFavorites: 500, delta: 4 },
+            highPurity: { minFavLikeRatio: 0.9, minFavorites: 300, delta: 2 },
+            phenomenal: { minPlay: 3000000, minPlayLikeRatio: 0.05, minPlayFavRatio: 0.025, delta: 4 },
+            millionStable: { minPlay: 1000000, minPlayLikeRatio: 0.05, delta: 3 },
+            epicLength: { minDuration: 45, minNormLikeRatio: 0.04, delta: 3 },
+            longHardcore: { minDuration: 20, minNormLikeRatio: 0.05, delta: 2 },
+            shortPunchy: { maxDuration: 2, minLikeRatio: 0.1, minFavRatio: 0.04, delta: 2 },
+            seriesCollection: { minDuration: 15, minFavLikeRatio: 0.5, delta: 1 },
+            hexagonBalanced: { minLikeRatio: 0.05, minFavRatio: 0.025, minDanmakuDensity: 8, minReviewRatio: 0.002, delta: 2 },
+            danmakuBurst: { minDanmakuDensity: 30, minDanmaku: 500, delta: 2 },
+            quietEnjoy: { minDuration: 3, maxDanmakuDensity: 0.5, minLikeRatio: 0.06, delta: 1 },
+            hotComments: { minReview: 2000, minLikeRatio: 0.04, minReviewLikeRatio: 0.02, maxReviewLikeRatio: 0.15, delta: 3 },
+            deepResonance: { minReview: 500, minLikeRatio: 0.05, minReviewLikeRatio: 0.02, maxReviewLikeRatio: 0.12, delta: 2 },
+            threeYearClassic: { minAgeDays: 1095, minPlayLikeRatio: 0.05, minPlayFavRatio: 0.03, delta: 4 },
+            evergreen: { minAgeDays: 365, minPlayLikeRatio: 0.05, minPlayFavRatio: 0.03, delta: 2 },
+            newVideoCooldown: { maxAgeDays: 2, minBase: 50, delta: -3 },
+            clickbaitAlert: { minPlay: 100000, maxLikeRatio: 0.015, maxFavRatio: 0.008, delta: -3 },
+            controversy: { minReviewLikeRatio: 0.2, minReview: 300, delta: -2 },
+            longQuiet: { minDuration: 10, maxDanmaku: 10, minPlay: 10000, delta: -1 },
+            hardcoreZoneBonus: { delta: 1 },
+            entZoneAdjust: { delta: -2 },
+            routineFlat: { maxLikeRatio: 0.02, maxFavRatio: 0.01, delta: -4 }
+        },
+        quadrants: {
+            hardcoreZoneMult: 0.85,
+            hardcoreZoneMinFavLike: 0.3,
+            entZoneMult: 1.15,
+            entZoneMinFavLike: 0.55,
+            defaultMinFavLike: 0.4,
+            debateRatioHardcore: 0.18,
+            debateRatioDefault: 0.1,
+            entDmDensityMult: 1.15,
+            danmakuHighDensity: 15,
+            danmakuHighCount: 300,
+            danmakuUltraCount: 3000,
+            danmakuUltraDensity: 8,
+            debateMinReview: 300,
+            debateMinReviewRatio: 0.0035,
+            debateHighReview: 1500,
+            debateHighReviewRatio: 0.002,
+            hardcoreMinDuration: 1.5,
+            hardcoreBranch1MinPlay: 5000,
+            hardcoreBranch1MinNormFav: 0.04,
+            hardcoreBranch1MinFav: 250,
+            hardcoreBranch2MinFav: 2000,
+            hardcoreBranch2MinNormFav: 0.025,
+            hardcoreBranch3MinPlay: 3000,
+            hardcoreBranch3MinFav: 120,
+            hardcoreBranch3MinFavLike: 0.75,
+            hardcoreBranch3MinNormFav: 0.025,
+            lowSampleMaxPlay: 3000,
+            lowSampleGemMinPlay: 1000,
+            lowSampleGemMinLike: 150,
+            lowSampleGemMinFav: 80,
+            lowSampleGemMinNormLike: 0.08,
+            lowSampleGemMinNormFav: 0.045,
+            warningShortMaxDuration: 15,
+            warningShortMaxLikeRatio: 0.012,
+            warningShortMaxFavRatio: 0.005,
+            warningLongMaxLikeRatio: 0.005,
+            warningLongMaxFavRatio: 0.002,
+            hallOfFameMinDuration: 1.5,
+            hallOfFameMinPlay: 20000,
+            hallOfFameMinNormLike: 0.07,
+            hallOfFameMinNormFav: 0.035,
+            hallOfFameMinLike: 1500,
+            hallOfFameMinFav: 800,
+            viralShortMaxDuration: 1.5,
+            viralShortB1MinPlay: 20000,
+            viralShortB1MinLike: 1500,
+            viralShortB1MinLikeRatio: 0.06,
+            viralShortB1MinFavRatio: 0.03,
+            viralShortB2MinPlay: 10000,
+            viralShortB2MinLike: 1000,
+            viralShortB2MinLikeRatio: 0.08,
+            viralShortB3MinLike: 30000,
+            viralShortB3MinLikeRatio: 0.03,
+            viralShortB3MinFavRatio: 0.015,
+            hiddenGemMaxPlay: 20000,
+            hiddenGemMinLike: 200,
+            hiddenGemMinFav: 80,
+            hiddenGemMinNormLike: 0.08,
+            hiddenGemMinNormFav: 0.045,
+            highRepB1MinPlay: 5000,
+            highRepB1MinNormLike: 0.07,
+            highRepB1MinLike: 400,
+            highRepB2MinLike: 5000,
+            highRepB2MinNormLike: 0.045,
+            balancedMinPlay: 10000,
+            balancedMinNormLike: 0.045,
+            balancedMinNormFav: 0.022,
+            balancedMinLike: 600,
+            balancedMinFav: 300
+        }
+    };
+
+    function mergeNumericRecord(baseObj, overrideObj) {
+        const result = {};
+        const keys = Object.keys(baseObj);
+        for (let i = 0; i < keys.length; i++) {
+            const k = keys[i];
+            const baseVal = baseObj[k];
+            const cand = overrideObj && typeof overrideObj === 'object' ? overrideObj[k] : undefined;
+            if (typeof baseVal === 'number') {
+                result[k] = (typeof cand === 'number' && Number.isFinite(cand)) ? cand : baseVal;
+            } else if (typeof baseVal === 'boolean') {
+                result[k] = typeof cand === 'boolean' ? cand : baseVal;
+            } else if (baseVal && typeof baseVal === 'object' && !Array.isArray(baseVal)) {
+                result[k] = mergeNumericRecord(baseVal, cand);
+            } else {
+                result[k] = typeof cand === typeof baseVal ? cand : baseVal;
+            }
+        }
+        return result;
+    }
+
+    function compileZoneRegex(baseSpec, overrideSpec) {
+        const src = (overrideSpec && typeof overrideSpec.source === 'string' && overrideSpec.source.length > 0)
+            ? overrideSpec.source
+            : baseSpec.source;
+        const flags = (overrideSpec && typeof overrideSpec.flags === 'string')
+            ? overrideSpec.flags
+            : baseSpec.flags;
+        try {
+            return new RegExp(src, flags);
+        } catch (e) {
+            return new RegExp(baseSpec.source, baseSpec.flags);
+        }
+    }
+
+    // 安全校验并深度合并外部规则：schemaVersion 不匹配返回 null，其余缺省或异常字段自动回退默认值
+    function normalizeQualityRules(raw) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+        if (raw.schemaVersion !== QUALITY_RULES_SCHEMA_VERSION) return null;
+
+        const rulesVersion = (typeof raw.rulesVersion === 'string' && raw.rulesVersion.trim())
+            ? raw.rulesVersion.trim()
+            : DEFAULT_QUALITY_RULES.rulesVersion;
+
+        const metrics = mergeNumericRecord(DEFAULT_QUALITY_RULES.metrics, raw.metrics);
+        if (metrics.durBaseMinutes <= 0) metrics.durBaseMinutes = DEFAULT_QUALITY_RULES.metrics.durBaseMinutes;
+        if (metrics.durFactorMin <= 0 || metrics.durFactorMin > metrics.durFactorMax) {
+            metrics.durFactorMin = DEFAULT_QUALITY_RULES.metrics.durFactorMin;
+            metrics.durFactorMax = DEFAULT_QUALITY_RULES.metrics.durFactorMax;
+        }
+        if (metrics.playFactorThreshold <= 0) metrics.playFactorThreshold = DEFAULT_QUALITY_RULES.metrics.playFactorThreshold;
+
+        const tracksRaw = raw.tracks && typeof raw.tracks === 'object' ? raw.tracks : {};
+        const defaultTrack = mergeNumericRecord(DEFAULT_QUALITY_RULES.tracks.default, tracksRaw.default);
+        const hardcoreZoneDefault = mergeNumericRecord(DEFAULT_QUALITY_RULES.tracks.hardcoreZoneDefault, tracksRaw.hardcoreZoneDefault);
+        const byClass = {};
+        Object.keys(DEFAULT_QUALITY_RULES.tracks.byClass).forEach((cls) => {
+            byClass[cls] = mergeNumericRecord(
+                DEFAULT_QUALITY_RULES.tracks.byClass[cls],
+                tracksRaw.byClass && tracksRaw.byClass[cls]
+            );
+        });
+
+        const zonesRaw = raw.zones && typeof raw.zones === 'object' ? raw.zones : {};
+        const compiledZones = {
+            hardcoreBoost: compileZoneRegex(DEFAULT_QUALITY_RULES.zones.hardcoreBoost, zonesRaw.hardcoreBoost),
+            entertainment: compileZoneRegex(DEFAULT_QUALITY_RULES.zones.entertainment, zonesRaw.entertainment),
+            tutorialIntent: compileZoneRegex(DEFAULT_QUALITY_RULES.zones.tutorialIntent, zonesRaw.tutorialIntent),
+            seriesIntent: compileZoneRegex(DEFAULT_QUALITY_RULES.zones.seriesIntent, zonesRaw.seriesIntent)
+        };
+
+        const tierBands = {};
+        Object.keys(DEFAULT_QUALITY_RULES.tierBands).forEach((cls) => {
+            const band = mergeNumericRecord(
+                DEFAULT_QUALITY_RULES.tierBands[cls],
+                raw.tierBands && raw.tierBands[cls]
+            );
+            if (band.min > band.max) {
+                band.min = DEFAULT_QUALITY_RULES.tierBands[cls].min;
+                band.max = DEFAULT_QUALITY_RULES.tierBands[cls].max;
+            }
+            tierBands[cls] = band;
+        });
+
+        const scoreModel = mergeNumericRecord(DEFAULT_QUALITY_RULES.scoreModel, raw.scoreModel);
+        if (scoreModel.likeSatK <= 0) scoreModel.likeSatK = DEFAULT_QUALITY_RULES.scoreModel.likeSatK;
+        if (scoreModel.favSatK <= 0) scoreModel.favSatK = DEFAULT_QUALITY_RULES.scoreModel.favSatK;
+        if (scoreModel.dmSatK <= 0) scoreModel.dmSatK = DEFAULT_QUALITY_RULES.scoreModel.dmSatK;
+        if (scoreModel.reviewSatK <= 0) scoreModel.reviewSatK = DEFAULT_QUALITY_RULES.scoreModel.reviewSatK;
+
+        const bonuses = mergeNumericRecord(DEFAULT_QUALITY_RULES.bonuses, raw.bonuses);
+        const quadrants = mergeNumericRecord(DEFAULT_QUALITY_RULES.quadrants, raw.quadrants);
+
+        return {
+            schemaVersion: QUALITY_RULES_SCHEMA_VERSION,
+            rulesVersion,
+            updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : DEFAULT_QUALITY_RULES.updatedAt,
+            metrics,
+            tracks: {
+                default: defaultTrack,
+                hardcoreZoneDefault,
+                byClass
+            },
+            compiledZones,
+            tierBands,
+            scoreModel,
+            bonuses,
+            quadrants
+        };
+    }
+
+    const qualityRulesState = {
+        active: normalizeQualityRules(DEFAULT_QUALITY_RULES),
+        source: 'builtin',
+        fetchedAt: 0,
+        isFetching: false
+    };
+
+    function getQualityRulesVersionTag() {
+        try {
+            const ver = qualityRulesState.active?.rulesVersion || DEFAULT_QUALITY_RULES.rulesVersion;
+            return qualityRulesState.source === 'builtin' ? `内置 ${ver}` : `${ver}`;
+        } catch (e) {
+            return '内置';
+        }
+    }
+
+    function readQualityRulesCache() {
+        try {
+            let rawStr = '';
+            if (typeof GM_getValue === 'function') {
+                const gmVal = GM_getValue(QUALITY_RULES_CACHE_KEY, '');
+                if (typeof gmVal === 'string' && gmVal) rawStr = gmVal;
+                else if (gmVal && typeof gmVal === 'object') return gmVal;
+            }
+            if (!rawStr) {
+                rawStr = localStorage.getItem(QUALITY_RULES_CACHE_KEY) || '';
+            }
+            if (!rawStr) return null;
+            const parsed = JSON.parse(rawStr);
+            return parsed && typeof parsed === 'object' ? parsed : null;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function writeQualityRulesCache(payload) {
+        try {
+            const serialized = JSON.stringify(payload);
+            if (typeof GM_setValue === 'function') {
+                GM_setValue(QUALITY_RULES_CACHE_KEY, serialized);
+            }
+            try {
+                localStorage.setItem(QUALITY_RULES_CACHE_KEY, serialized);
+            } catch (e) {}
+        } catch (e) {}
+    }
+
+    // 启动同步加载本地缓存规则（SWR 第一步：零阻塞、断网立即可用）
+    function initQualityRulesFromCache() {
+        const cached = readQualityRulesCache();
+        if (!cached || !cached.rules) return false;
+        const normalized = normalizeQualityRules(cached.rules);
+        if (!normalized) return false;
+        qualityRulesState.active = normalized;
+        qualityRulesState.source = typeof cached.source === 'string' ? cached.source : 'cache';
+        qualityRulesState.fetchedAt = Number(cached.fetchedAt) || 0;
+        return true;
+    }
+
+    function getQualityRulesSources() {
+        const sources = [];
+        try {
+            const customUrl = (localStorage.getItem(QUALITY_RULES_CUSTOM_URL_KEY) || '').trim();
+            if (customUrl && /^https?:\/\//i.test(customUrl)) {
+                sources.push({ name: '自定义源', url: customUrl });
+            }
+        } catch (e) {}
+        for (let i = 0; i < QUALITY_RULES_SOURCES.length; i++) {
+            sources.push(QUALITY_RULES_SOURCES[i]);
+        }
+        return sources;
+    }
+
+    function fetchQualityRulesFromUrl(url, timeoutMs = QUALITY_RULES_TIMEOUT_MS) {
+        const bustUrl = `${url}${url.includes('?') ? '&' : '?'}t=${Math.floor(Date.now() / 60000)}`;
+        if (typeof GM_xmlhttpRequest === 'function') {
+            return new Promise((resolve, reject) => {
+                let settled = false;
+                const done = (fn, val) => {
+                    if (settled) return;
+                    settled = true;
+                    fn(val);
+                };
+                try {
+                    GM_xmlhttpRequest({
+                        method: 'GET',
+                        url: bustUrl,
+                        timeout: timeoutMs,
+                        headers: { Accept: 'application/json' },
+                        onload(resp) {
+                            if (resp && resp.status >= 200 && resp.status < 300) {
+                                try {
+                                    done(resolve, JSON.parse(resp.responseText));
+                                } catch (e) {
+                                    done(reject, new Error('Invalid JSON'));
+                                }
+                            } else {
+                                done(reject, new Error(`HTTP ${resp ? resp.status : 0}`));
+                            }
+                        },
+                        onerror() {
+                            done(reject, new Error('Network error'));
+                        },
+                        ontimeout() {
+                            done(reject, new Error('Timeout'));
+                        }
+                    });
+                } catch (e) {
+                    done(reject, e);
+                }
+            });
+        }
+        if (typeof fetch === 'function') {
+            return fetch(bustUrl, { cache: 'no-store' }).then((resp) => {
+                if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+                return resp.json();
+            });
+        }
+        return Promise.reject(new Error('No HTTP client available'));
+    }
+
+    function applyQualityRulesAndRefresh(rawRules, sourceName = 'remote') {
+        const normalized = normalizeQualityRules(rawRules);
+        if (!normalized) return false;
+        const prevVer = qualityRulesState.active?.rulesVersion || '';
+        const prevSerialized = JSON.stringify(qualityRulesState.active);
+        const nextSerialized = JSON.stringify(normalized);
+        const changed = prevVer !== normalized.rulesVersion || prevSerialized !== nextSerialized;
+
+        qualityRulesState.active = normalized;
+        qualityRulesState.source = sourceName;
+        qualityRulesState.fetchedAt = Date.now();
+
+        writeQualityRulesCache({
+            rules: rawRules,
+            source: sourceName,
+            fetchedAt: qualityRulesState.fetchedAt
+        });
+
+        if (typeof registerMenu === 'function') {
+            registerMenu();
+        }
+
+        if (changed && typeof document !== 'undefined') {
+            // 刷新品质筛选栏 tooltip 中的赛道权重文案，并清除卡片幂等缓存立即重算
+            document.querySelectorAll('.bili-cleaner-quality-filter-row').forEach(el => el.remove());
+            const moreConditions = document.querySelector('.more-conditions');
+            if (moreConditions && typeof injectQualityFilterRow === 'function') {
+                injectQualityFilterRow(moreConditions);
+            }
+            document.querySelectorAll('[data-purified-query]').forEach(card => {
+                delete card.dataset.purifiedQuery;
+            });
+            if (typeof filterDOMElements === 'function') {
+                filterDOMElements();
+            }
+        }
+        return { applied: true, changed, version: normalized.rulesVersion, source: sourceName };
+    }
+
+    // 多源自动降级拉取最新品质规则（国内镜像优先，GitHub 保底）
+    async function refreshQualityRules({ force = false, silent = true } = {}) {
+        if (qualityRulesState.isFetching) return { ok: false, reason: 'busy' };
+        const now = Date.now();
+        if (!force && qualityRulesState.fetchedAt > 0 && (now - qualityRulesState.fetchedAt) < QUALITY_RULES_TTL_MS) {
+            return { ok: true, skipped: true, version: qualityRulesState.active?.rulesVersion };
+        }
+
+        qualityRulesState.isFetching = true;
+        try {
+            const sources = getQualityRulesSources();
+            let lastErr = null;
+            for (let i = 0; i < sources.length; i++) {
+                const src = sources[i];
+                try {
+                    const raw = await fetchQualityRulesFromUrl(src.url, QUALITY_RULES_TIMEOUT_MS);
+                    const res = applyQualityRulesAndRefresh(raw, src.name);
+                    if (res && res.applied) {
+                        if (!silent && typeof showCleanerToast === 'function') {
+                            const statusText = res.changed
+                                ? `已热更新至 v${res.version}（${src.name}）`
+                                : `已是最新规则 v${res.version}（${src.name}）`;
+                            showCleanerToast(`🏷️ 品质规则${statusText}`);
+                        }
+                        return { ok: true, ...res };
+                    }
+                    lastErr = new Error('Schema validation failed');
+                } catch (err) {
+                    lastErr = err;
+                }
+            }
+            if (!silent && typeof showCleanerToast === 'function') {
+                showCleanerToast('⚠️ 品质规则拉取失败，当前继续使用本地规则');
+            }
+            return { ok: false, error: lastErr ? String(lastErr.message || lastErr) : 'All sources failed' };
+        } finally {
+            qualityRulesState.isFetching = false;
+        }
+    }
+
+    initQualityRulesFromCache();
+    registerMenu();
+
     // 统一计算视频互动指标与时长/播放量修正权重
     function computeQualityMetrics(stat) {
+        const mRule = qualityRulesState.active.metrics;
         const play = stat?.play || 0;
         const like = stat?.like || 0;
         const favorites = stat?.favorites || 0;
@@ -3495,10 +4016,13 @@
         const danmakuDensity = durationMinutes > 0 ? (danmaku / durationMinutes) : 0;
 
         // 方案 3：时长加权归一化（数学模型修正）
-        // 5分钟为标准基准时长（durFactor = 1.0）；长视频完播难度大、观众付出时间成本极高，给予加权提升；短视频互动完播轻快无压力，给予系数惩罚（下限0.4，上限2.0）
-        const durFactor = durationMinutes > 0 ? Math.min(2.0, Math.max(0.4, Math.sqrt(durationMinutes / 5.0))) : 1.0;
-        // 高播放量稀释修正（5万以下 1.0x，50万 1.20x，500万 1.40x，5000万封顶 1.60x）
-        const playFactor = play > 50000 ? Math.min(1.6, 1.0 + 0.2 * Math.log10(play / 50000)) : 1.0;
+        const durFactor = durationMinutes > 0
+            ? Math.min(mRule.durFactorMax, Math.max(mRule.durFactorMin, Math.sqrt(durationMinutes / mRule.durBaseMinutes)))
+            : 1.0;
+        // 高播放量稀释修正
+        const playFactor = play > mRule.playFactorThreshold
+            ? Math.min(mRule.playFactorMax, 1.0 + mRule.playFactorStep * Math.log10(play / mRule.playFactorThreshold))
+            : 1.0;
 
         const normLikeRatio = likeRatio * durFactor * playFactor;
         const normFavRatio = favRatio * durFactor * playFactor;
@@ -3525,20 +4049,10 @@
         };
     }
 
-    // 分赛道权重表（同品级横向对比用，0~100% 饱和封顶）
-    const HEALTH_SCORE_TRACKS = {
-        'q-hardcore': { like: 0.35, fav: 0.55, dm: 0.10, review: 0, noDurPenalty: false },
-        'q-viral-short': { like: 0.55, fav: 0.25, dm: 0.20, review: 0, noDurPenalty: true },
-        'q-danmaku-carnival': { like: 0.30, fav: 0.15, dm: 0.55, review: 0, noDurPenalty: false },
-        'q-heated-debate': { like: 0.30, fav: 0.15, dm: 0, review: 0.55, noDurPenalty: false },
-        'q-opinion-storm': { like: 0.30, fav: 0.15, dm: 0.30, review: 0.25, noDurPenalty: false },
-        'q-warning': { like: 0.60, fav: 0.40, dm: 0, review: 0, noBonus: true }
-    };
-    const DEFAULT_HEALTH_TRACK = { like: 0.50, fav: 0.35, dm: 0.15, review: 0, noDurPenalty: false };
-
     // 格式化输出当前品级赛道的权重配比文案（供筛选栏与封面胶囊 title 复用）
     function formatTrackWeights(qualityClass) {
-        const track = HEALTH_SCORE_TRACKS[qualityClass] || DEFAULT_HEALTH_TRACK;
+        const tracks = qualityRulesState.active.tracks;
+        const track = tracks.byClass[qualityClass] || tracks.default;
         const parts = [];
         if (track.like > 0) parts.push(`赞${Math.round(track.like * 100)}%`);
         if (track.fav > 0) parts.push(`藏${Math.round(track.fav * 100)}%`);
@@ -3548,55 +4062,36 @@
         return `${parts.join(' · ')}${suffix}`;
     }
 
-    // 分区轻量微调规则（干货倾向分区 vs 纯娱乐倾向分区，仅作 ±15% 门槛微调与 ±5% 评分偏置，不做一刀切禁入）
-    const HARDCORE_BOOST_ZONE_RE = /科普|技术|软件|编程|开发|数码|教程|财经|社科|心理|法律|职场|学习|机械|极客|设计|摄影|人文|历史/;
-    const ENTERTAINMENT_ZONE_RE = /宅舞|舞蹈|颜值|服饰|时尚|明星|鬼畜|搞笑|日常|运动|萌宠|动物|美食|演奏|翻唱|MAD|MMD|手书/i;
-    const TUTORIAL_INTENT_RE = /教程|教学|攻略|指南|测评|避坑|原理|入门|实操|解析|源码|配置|安装|拆解|复习|考前|笔记|干货/;
-    const SERIES_INTENT_RE = /合集|全集|全套|保姆级|完整版|从零|一小时/;
-
-    // 杀戮尖塔式品级稀有度底分与区间锚定表（通过 perfFloor ~ perfCeil 拉伸同品级内部跨度，避免扎堆）
-    const SCORE_TIER_BANDS = {
-        'q-warning':              { base: 4,  floatMax: 16, min: 0,  max: 20, perfFloor: 0.00, perfCeil: 0.35 },
-        'q-low-sample':           { base: 20, floatMax: 24, min: 12, max: 48, perfFloor: 0.05, perfCeil: 0.65 },
-        'q-routine':              { base: 22, floatMax: 34, min: 22, max: 58, perfFloor: 0.10, perfCeil: 0.52 },
-        'q-danmaku-carnival':     { base: 44, floatMax: 28, min: 44, max: 76, perfFloor: 0.25, perfCeil: 0.82 },
-        'q-heated-debate':        { base: 46, floatMax: 28, min: 46, max: 78, perfFloor: 0.25, perfCeil: 0.82 },
-        'q-opinion-storm':        { base: 50, floatMax: 28, min: 50, max: 82, perfFloor: 0.30, perfCeil: 0.88 },
-        'q-hidden-gem':           { base: 60, floatMax: 22, min: 60, max: 88, perfFloor: 0.32, perfCeil: 0.88 },
-        'q-high-reputation':      { base: 60, floatMax: 22, min: 60, max: 88, perfFloor: 0.32, perfCeil: 0.88 },
-        'q-hardcore':             { base: 60, floatMax: 22, min: 60, max: 88, perfFloor: 0.32, perfCeil: 0.88 },
-        'q-balanced-masterpiece': { base: 62, floatMax: 22, min: 62, max: 90, perfFloor: 0.36, perfCeil: 0.90 },
-        'q-viral-short':          { base: 60, floatMax: 22, min: 60, max: 88, perfFloor: 0.32, perfCeil: 0.88 },
-        'q-hall-of-fame':         { base: 68, floatMax: 22, min: 68, max: 98, perfFloor: 0.50, perfCeil: 0.96 }
-    };
-
     // 按杀戮尖塔式三层模型（品级底分 + 赛道表现浮动 + 明码词条加减）计算完整评分明细
     function computeScoreBreakdown(metrics, qualityClass, typename = '', evalContext = null) {
         if (!metrics || metrics.play <= 0) {
             return { score: 0, base: 0, floatScore: 0, bonusTotal: 0, rawBonusTotal: 0, capType: '', bonuses: [] };
         }
-        let track = HEALTH_SCORE_TRACKS[qualityClass] || DEFAULT_HEALTH_TRACK;
-        const band = SCORE_TIER_BANDS[qualityClass] || SCORE_TIER_BANDS['q-routine'];
-        const isHardcoreZone = Boolean(typename && HARDCORE_BOOST_ZONE_RE.test(typename));
-        const isEntZone = !isHardcoreZone && Boolean(typename && ENTERTAINMENT_ZONE_RE.test(typename));
+        const rules = qualityRulesState.active;
+        const sm = rules.scoreModel;
+        const br = rules.bonuses;
+        let track = rules.tracks.byClass[qualityClass] || rules.tracks.default;
+        const band = rules.tierBands[qualityClass] || rules.tierBands['q-routine'];
+        const isHardcoreZone = Boolean(typename && rules.compiledZones.hardcoreBoost.test(typename));
+        const isEntZone = !isHardcoreZone && Boolean(typename && rules.compiledZones.entertainment.test(typename));
 
-        // 干货倾向分区在使用默认赛道时，将 10% 弹幕权重让渡给收藏，避免教程/知识视频因弹幕少吃亏
-        if (track === DEFAULT_HEALTH_TRACK && isHardcoreZone) {
-            track = { like: 0.45, fav: 0.50, dm: 0.05, review: 0, noDurPenalty: false };
+        // 干货倾向分区在使用默认赛道时，将部分弹幕权重让渡给收藏，避免教程/知识视频因弹幕少吃亏
+        if (track === rules.tracks.default && isHardcoreZone) {
+            track = rules.tracks.hardcoreZoneDefault;
         }
         const effectiveDur = (track.noDurPenalty || track.noBonus) ? 1.0 : metrics.durFactor;
         const effectivePlay = track.noBonus ? 1.0 : metrics.playFactor;
 
-        // 贝叶斯/拉普拉斯平滑：为播放量、点赞、收藏添加虚拟先验基数（+2000 / +40 / +20），防止低样本下比率虚高失真
-        const smoothPlay = metrics.play + 2000;
-        const smoothLikeRatio = ((metrics.like + 40) / smoothPlay) * effectiveDur * effectivePlay;
-        const smoothFavRatio = ((metrics.favorites + 20) / smoothPlay) * effectiveDur * effectivePlay;
+        // 贝叶斯/拉普拉斯平滑：防止低样本下比率虚高失真
+        const smoothPlay = metrics.play + sm.smoothPlayPrior;
+        const smoothLikeRatio = ((metrics.like + sm.smoothLikePrior) / smoothPlay) * effectiveDur * effectivePlay;
+        const smoothFavRatio = ((metrics.favorites + sm.smoothFavPrior) / smoothPlay) * effectiveDur * effectivePlay;
 
         // 指数饱和函数 1 - exp(-x / k)：将各维指标平滑映射到 0~100 区间，避免单项极值无限拉爆总分
-        const likeScore = 100 * (1 - Math.exp(-smoothLikeRatio / 0.06));
-        const favScore = 100 * (1 - Math.exp(-smoothFavRatio / 0.035));
-        const dmScore = 100 * (1 - Math.exp(-metrics.danmakuDensity / 18));
-        const reviewScore = 100 * (1 - Math.exp(-metrics.reviewRatio / 0.006));
+        const likeScore = 100 * (1 - Math.exp(-smoothLikeRatio / sm.likeSatK));
+        const favScore = 100 * (1 - Math.exp(-smoothFavRatio / sm.favSatK));
+        const dmScore = 100 * (1 - Math.exp(-metrics.danmakuDensity / sm.dmSatK));
+        const reviewScore = 100 * (1 - Math.exp(-metrics.reviewRatio / sm.reviewSatK));
 
         const perfRatio = Math.min(1, Math.max(0, (
             likeScore * track.like +
@@ -3609,84 +4104,86 @@
         const ceil = band.perfCeil || 1;
         const span = Math.max(0.05, ceil - floor);
         const stretchedPerf = Math.min(1, Math.max(0, (perfRatio - floor) / span));
-        const curvedPerf = band.base >= 50 ? Math.pow(stretchedPerf, 1.15) : Math.pow(stretchedPerf, 0.90);
+        const curvedPerf = band.base >= sm.highBaseThreshold
+            ? Math.pow(stretchedPerf, sm.highBaseGamma)
+            : Math.pow(stretchedPerf, sm.lowBaseGamma);
         const floatScore = Math.round(curvedPerf * band.floatMax);
 
         const bonuses = [];
         if (!track.noBonus && qualityClass !== 'q-low-sample') {
-            if (metrics.likeRatio >= 0.10 && metrics.favRatio >= 0.05) {
-                bonuses.push({ label: '🔥 三连拉满', delta: 3 });
+            if (metrics.likeRatio >= br.tripleFull.minLikeRatio && metrics.favRatio >= br.tripleFull.minFavRatio) {
+                bonuses.push({ label: '🔥 三连拉满', delta: br.tripleFull.delta });
             }
-            if (metrics.likeRatio >= 0.15 && metrics.like >= 1000) {
-                bonuses.push({ label: '🌟 极致口碑', delta: 3 });
+            if (metrics.likeRatio >= br.topReputation.minLikeRatio && metrics.like >= br.topReputation.minLike) {
+                bonuses.push({ label: '🌟 极致口碑', delta: br.topReputation.delta });
             }
-            if (metrics.favRatio >= 0.08 && metrics.favorites >= 300) {
-                bonuses.push({ label: '📌 极高藏播', delta: 3 });
+            if (metrics.favRatio >= br.topFavRatio.minFavRatio && metrics.favorites >= br.topFavRatio.minFavorites) {
+                bonuses.push({ label: '📌 极高藏播', delta: br.topFavRatio.delta });
             }
-            if (metrics.favLikeRatio >= 1.20 && metrics.favorites >= 500) {
-                bonuses.push({ label: '📚 压箱宝典', delta: 4 });
-            } else if (metrics.favLikeRatio >= 0.90 && metrics.favorites >= 300) {
-                bonuses.push({ label: '💎 纯度极高', delta: 2 });
+            if (metrics.favLikeRatio >= br.treasuredGuide.minFavLikeRatio && metrics.favorites >= br.treasuredGuide.minFavorites) {
+                bonuses.push({ label: '📚 压箱宝典', delta: br.treasuredGuide.delta });
+            } else if (metrics.favLikeRatio >= br.highPurity.minFavLikeRatio && metrics.favorites >= br.highPurity.minFavorites) {
+                bonuses.push({ label: '💎 纯度极高', delta: br.highPurity.delta });
             }
             const playLikeRatio = metrics.likeRatio * effectivePlay;
             const playFavRatio = metrics.favRatio * effectivePlay;
-            const isPhenomenal = metrics.play >= 3000000 && playLikeRatio >= 0.05 && playFavRatio >= 0.025;
+            const isPhenomenal = metrics.play >= br.phenomenal.minPlay && playLikeRatio >= br.phenomenal.minPlayLikeRatio && playFavRatio >= br.phenomenal.minPlayFavRatio;
             if (isPhenomenal) {
-                bonuses.push({ label: '👑 现象级破圈', delta: 4 });
-            } else if (metrics.play >= 1000000 && playLikeRatio >= 0.05) {
-                bonuses.push({ label: '🌊 百万不稀释', delta: 3 });
+                bonuses.push({ label: '👑 现象级破圈', delta: br.phenomenal.delta });
+            } else if (metrics.play >= br.millionStable.minPlay && playLikeRatio >= br.millionStable.minPlayLikeRatio) {
+                bonuses.push({ label: '🌊 百万不稀释', delta: br.millionStable.delta });
             }
-            if (metrics.durationMinutes >= 45 && metrics.normLikeRatio >= 0.04) {
-                bonuses.push({ label: '🎬 超长精作', delta: 3 });
-            } else if (metrics.durationMinutes >= 20 && metrics.normLikeRatio >= 0.05) {
-                bonuses.push({ label: '⏱️ 长篇硬核', delta: 2 });
-            } else if (metrics.durationMinutes > 0 && metrics.durationMinutes <= 2 && metrics.likeRatio >= 0.10 && metrics.favRatio >= 0.04) {
-                bonuses.push({ label: '⚡ 短小精悍', delta: 2 });
+            if (metrics.durationMinutes >= br.epicLength.minDuration && metrics.normLikeRatio >= br.epicLength.minNormLikeRatio) {
+                bonuses.push({ label: '🎬 超长精作', delta: br.epicLength.delta });
+            } else if (metrics.durationMinutes >= br.longHardcore.minDuration && metrics.normLikeRatio >= br.longHardcore.minNormLikeRatio) {
+                bonuses.push({ label: '⏱️ 长篇硬核', delta: br.longHardcore.delta });
+            } else if (metrics.durationMinutes > 0 && metrics.durationMinutes <= br.shortPunchy.maxDuration && metrics.likeRatio >= br.shortPunchy.minLikeRatio && metrics.favRatio >= br.shortPunchy.minFavRatio) {
+                bonuses.push({ label: '⚡ 短小精悍', delta: br.shortPunchy.delta });
             }
-            if (metrics.durationMinutes >= 15 && metrics.favLikeRatio >= 0.5 && SERIES_INTENT_RE.test(evalContext?.title || '')) {
-                bonuses.push({ label: '📑 系统合集', delta: 1 });
+            if (metrics.durationMinutes >= br.seriesCollection.minDuration && metrics.favLikeRatio >= br.seriesCollection.minFavLikeRatio && rules.compiledZones.seriesIntent.test(evalContext?.title || '')) {
+                bonuses.push({ label: '📑 系统合集', delta: br.seriesCollection.delta });
             }
-            if (metrics.likeRatio >= 0.05 && metrics.favRatio >= 0.025 && metrics.danmakuDensity >= 8 && metrics.reviewRatio >= 0.002) {
-                bonuses.push({ label: '⚖️ 六边形平衡', delta: 2 });
+            if (metrics.likeRatio >= br.hexagonBalanced.minLikeRatio && metrics.favRatio >= br.hexagonBalanced.minFavRatio && metrics.danmakuDensity >= br.hexagonBalanced.minDanmakuDensity && metrics.reviewRatio >= br.hexagonBalanced.minReviewRatio) {
+                bonuses.push({ label: '⚖️ 六边形平衡', delta: br.hexagonBalanced.delta });
             }
-            if (metrics.danmakuDensity >= 30 && metrics.danmaku >= 500) {
-                bonuses.push({ label: '💬 满屏名场面', delta: 2 });
-            } else if (metrics.durationMinutes >= 3 && metrics.danmakuDensity < 0.5 && metrics.likeRatio >= 0.06) {
-                bonuses.push({ label: '🔇 静默纯享', delta: 1 });
+            if (metrics.danmakuDensity >= br.danmakuBurst.minDanmakuDensity && metrics.danmaku >= br.danmakuBurst.minDanmaku) {
+                bonuses.push({ label: '💬 满屏名场面', delta: br.danmakuBurst.delta });
+            } else if (metrics.durationMinutes >= br.quietEnjoy.minDuration && metrics.danmakuDensity < br.quietEnjoy.maxDanmakuDensity && metrics.likeRatio >= br.quietEnjoy.minLikeRatio) {
+                bonuses.push({ label: '🔇 静默纯享', delta: br.quietEnjoy.delta });
             }
-            if (metrics.review >= 2000 && metrics.likeRatio >= 0.04 && metrics.reviewLikeRatio >= 0.02 && metrics.reviewLikeRatio <= 0.15) {
-                bonuses.push({ label: '💬 热评如潮', delta: 3 });
-            } else if (metrics.review >= 500 && metrics.likeRatio >= 0.05 && metrics.reviewLikeRatio >= 0.02 && metrics.reviewLikeRatio <= 0.12) {
-                bonuses.push({ label: '🗣️ 深度共鸣', delta: 2 });
+            if (metrics.review >= br.hotComments.minReview && metrics.likeRatio >= br.hotComments.minLikeRatio && metrics.reviewLikeRatio >= br.hotComments.minReviewLikeRatio && metrics.reviewLikeRatio <= br.hotComments.maxReviewLikeRatio) {
+                bonuses.push({ label: '💬 热评如潮', delta: br.hotComments.delta });
+            } else if (metrics.review >= br.deepResonance.minReview && metrics.likeRatio >= br.deepResonance.minLikeRatio && metrics.reviewLikeRatio >= br.deepResonance.minReviewLikeRatio && metrics.reviewLikeRatio <= br.deepResonance.maxReviewLikeRatio) {
+                bonuses.push({ label: '🗣️ 深度共鸣', delta: br.deepResonance.delta });
             }
-            if (metrics.ageDays >= 1095 && (playLikeRatio >= 0.05 || playFavRatio >= 0.03)) {
-                bonuses.push({ label: '🏛️ 三年经典', delta: 4 });
-            } else if (metrics.ageDays >= 365 && (playLikeRatio >= 0.05 || playFavRatio >= 0.03)) {
-                bonuses.push({ label: '🏛️ 跨年长青', delta: 2 });
-            } else if (metrics.ageDays >= 0 && metrics.ageDays < 2 && band.base >= 50) {
-                bonuses.push({ label: '⏳ 新片冷静', delta: -3 });
+            if (metrics.ageDays >= br.threeYearClassic.minAgeDays && (playLikeRatio >= br.threeYearClassic.minPlayLikeRatio || playFavRatio >= br.threeYearClassic.minPlayFavRatio)) {
+                bonuses.push({ label: '🏛️ 三年经典', delta: br.threeYearClassic.delta });
+            } else if (metrics.ageDays >= br.evergreen.minAgeDays && (playLikeRatio >= br.evergreen.minPlayLikeRatio || playFavRatio >= br.evergreen.minPlayFavRatio)) {
+                bonuses.push({ label: '🏛️ 跨年长青', delta: br.evergreen.delta });
+            } else if (metrics.ageDays >= 0 && metrics.ageDays < br.newVideoCooldown.maxAgeDays && band.base >= br.newVideoCooldown.minBase) {
+                bonuses.push({ label: '⏳ 新片冷静', delta: br.newVideoCooldown.delta });
             }
-            if (metrics.play >= 100000 && metrics.likeRatio < 0.015 && metrics.favRatio < 0.008) {
-                bonuses.push({ label: '🕳️ 标题党预警', delta: -3 });
+            if (metrics.play >= br.clickbaitAlert.minPlay && metrics.likeRatio < br.clickbaitAlert.maxLikeRatio && metrics.favRatio < br.clickbaitAlert.maxFavRatio) {
+                bonuses.push({ label: '🕳️ 标题党预警', delta: br.clickbaitAlert.delta });
             }
-            if (!isHardcoreZone && metrics.reviewLikeRatio >= 0.20 && metrics.review >= 300) {
-                bonuses.push({ label: '⚔️ 争议高发', delta: -2 });
+            if (!isHardcoreZone && metrics.reviewLikeRatio >= br.controversy.minReviewLikeRatio && metrics.review >= br.controversy.minReview) {
+                bonuses.push({ label: '⚔️ 争议高发', delta: br.controversy.delta });
             }
-            if (!isHardcoreZone && metrics.durationMinutes >= 10 && metrics.danmaku < 10 && metrics.play >= 10000) {
-                bonuses.push({ label: '🤖 长篇冷清', delta: -1 });
+            if (!isHardcoreZone && metrics.durationMinutes >= br.longQuiet.minDuration && metrics.danmaku < br.longQuiet.maxDanmaku && metrics.play >= br.longQuiet.minPlay) {
+                bonuses.push({ label: '🤖 长篇冷清', delta: br.longQuiet.delta });
             }
             if (isHardcoreZone) {
-                bonuses.push({ label: '📂 干货分区', delta: 1 });
+                bonuses.push({ label: '📂 干货分区', delta: br.hardcoreZoneBonus.delta });
             } else if (isEntZone && qualityClass !== 'q-hall-of-fame' && !isPhenomenal) {
-                bonuses.push({ label: '🎈 娱乐微调', delta: -2 });
+                bonuses.push({ label: '🎈 娱乐微调', delta: br.entZoneAdjust.delta });
             }
-            if (qualityClass === 'q-routine' && metrics.likeRatio < 0.02 && metrics.favRatio < 0.01) {
-                bonuses.push({ label: '📉 互动平淡', delta: -4 });
+            if (qualityClass === 'q-routine' && metrics.likeRatio < br.routineFlat.maxLikeRatio && metrics.favRatio < br.routineFlat.maxFavRatio) {
+                bonuses.push({ label: '📉 互动平淡', delta: br.routineFlat.delta });
             }
         }
 
         const rawBonusTotal = bonuses.reduce((sum, b) => sum + b.delta, 0);
-        const bonusTotal = Math.min(12, rawBonusTotal);
+        const bonusTotal = Math.min(sm.maxBonusTotal, rawBonusTotal);
         const rawTotal = band.base + floatScore + bonusTotal;
         const score = Math.min(band.max, Math.max(band.min, rawTotal));
         const capType = rawTotal > band.max ? 'max' : (rawTotal < band.min ? 'min' : '');
@@ -3704,6 +4201,8 @@
         if (!stat) return null;
         // 方案 1：数据尚未就绪（仅卡片 DOM 提取的粗略部分数据，无真实点赞/收藏）时，一开始不评级
         if (stat.isPartial) return null;
+        const rules = qualityRulesState.active;
+        const qr = rules.quadrants;
         const {
             play,
             like,
@@ -3723,44 +4222,43 @@
 
         const typename = stat.typename || '';
         const combinedText = `${evalContext?.title || ''} ${evalContext?.tags || ''} ${typename}`;
-        const hasTutorialIntent = TUTORIAL_INTENT_RE.test(combinedText);
-        const isHardcoreZone = Boolean(typename && HARDCORE_BOOST_ZONE_RE.test(typename));
-        const isEntZone = !isHardcoreZone && Boolean(typename && ENTERTAINMENT_ZONE_RE.test(typename));
+        const hasTutorialIntent = rules.compiledZones.tutorialIntent.test(combinedText);
+        const isHardcoreZone = Boolean(typename && rules.compiledZones.hardcoreBoost.test(typename));
+        const isEntZone = !isHardcoreZone && Boolean(typename && rules.compiledZones.entertainment.test(typename));
 
-        // 干货门槛微调系数：干货区/教程意图放宽 15% (0.85x)，纯娱乐区收紧 15% (1.15x)，其余维持 1.0x
+        // 干货门槛微调系数
         let hardcoreMult = 1.0;
-        let minFavLikeForNorm = 0.40;
+        let minFavLikeForNorm = qr.defaultMinFavLike;
         if (isHardcoreZone || hasTutorialIntent) {
-            hardcoreMult = 0.85;
-            minFavLikeForNorm = 0.30;
+            hardcoreMult = qr.hardcoreZoneMult;
+            minFavLikeForNorm = qr.hardcoreZoneMinFavLike;
         } else if (isEntZone) {
-            hardcoreMult = 1.15;
-            minFavLikeForNorm = 0.55;
+            hardcoreMult = qr.entZoneMult;
+            minFavLikeForNorm = qr.entZoneMinFavLike;
         }
 
         // 弹幕与评论热度特征分析
-        // 争议/论战特征校验：真实网络对线与争议事件的核心特征是“观众不愿点赞，集中在评论区写小作文互撕”，评赞比异常高（>= 10%）
-        // 若属干货/教程向内容，适度提高阈值至 18% 以减少评论区求资源/问报错的误判
-        const debateRatioThreshold = (isHardcoreZone || hasTutorialIntent) ? 0.18 : 0.10;
-        const dmDensityMult = isEntZone ? 1.15 : 1.0;
-        const isDanmakuHigh = (danmakuDensity >= 15 * dmDensityMult && danmaku >= 300) || (danmaku >= 3000 && danmakuDensity >= 8 * dmDensityMult);
+        const debateRatioThreshold = (isHardcoreZone || hasTutorialIntent) ? qr.debateRatioHardcore : qr.debateRatioDefault;
+        const dmDensityMult = isEntZone ? qr.entDmDensityMult : 1.0;
+        const isDanmakuHigh = (danmakuDensity >= qr.danmakuHighDensity * dmDensityMult && danmaku >= qr.danmakuHighCount)
+            || (danmaku >= qr.danmakuUltraCount && danmakuDensity >= qr.danmakuUltraDensity * dmDensityMult);
         const isReviewDebated = (reviewLikeRatio >= debateRatioThreshold) && (
-            (review >= 300 && reviewRatio >= 0.0035) ||
-            (review >= 1500 && reviewRatio >= 0.002)
+            (review >= qr.debateMinReview && reviewRatio >= qr.debateMinReviewRatio) ||
+            (review >= qr.debateHighReview && reviewRatio >= qr.debateHighReviewRatio)
         );
 
-        // 干货判定：以「藏赞比」与「藏播比」为主轴，配合分区轻量微调，不做硬性黑名单封禁
-        const isHardcoreMatch = durationMinutes >= 1.5 && (
+        // 干货判定
+        const isHardcoreMatch = durationMinutes >= qr.hardcoreMinDuration && (
             (favLikeRatio >= minFavLikeForNorm && (
-                (play >= 5000 && normFavRatio >= 0.04 * hardcoreMult && favorites >= 250) ||
-                (favorites >= 2000 && normFavRatio >= 0.025 * hardcoreMult)
+                (play >= qr.hardcoreBranch1MinPlay && normFavRatio >= qr.hardcoreBranch1MinNormFav * hardcoreMult && favorites >= qr.hardcoreBranch1MinFav) ||
+                (favorites >= qr.hardcoreBranch2MinFav && normFavRatio >= qr.hardcoreBranch2MinNormFav * hardcoreMult)
             )) ||
-            (play >= 3000 && favorites >= 120 && favLikeRatio >= 0.75 && normFavRatio >= 0.025 * hardcoreMult)
+            (play >= qr.hardcoreBranch3MinPlay && favorites >= qr.hardcoreBranch3MinFav && favLikeRatio >= qr.hardcoreBranch3MinFavLike && normFavRatio >= qr.hardcoreBranch3MinNormFav * hardcoreMult)
         );
 
-        // 【第一层：冷门置信度保护】播放量不足 3000 时，不作随意定性（极少数纯度极高者破格授予冷门宝藏）
-        if (play < 3000) {
-            if (play >= 1000 && (like >= 150 || favorites >= 80) && (normLikeRatio >= 0.08 || normFavRatio >= 0.045)) {
+        // 【第一层：冷门置信度保护】
+        if (play < qr.lowSampleMaxPlay) {
+            if (play >= qr.lowSampleGemMinPlay && (like >= qr.lowSampleGemMinLike || favorites >= qr.lowSampleGemMinFav) && (normLikeRatio >= qr.lowSampleGemMinNormLike || normFavRatio >= qr.lowSampleGemMinNormFav)) {
                 return {
                     className: 'q-hidden-gem',
                     tag: '💎 冷门宝藏',
@@ -3773,85 +4271,85 @@
                     desc: '数据样本量较少（播放量 < 3000），暂不作定性评级'
                 };
             }
-        } else if (play >= 3000 && like > 0 && (
-            ((durationMinutes <= 15 || durationMinutes === 0) && likeRatio < 0.012 && favRatio < 0.005) ||
-            (durationMinutes > 15 && likeRatio < 0.005 && favRatio < 0.002)
+        } else if (play >= qr.lowSampleMaxPlay && like > 0 && (
+            ((durationMinutes <= qr.warningShortMaxDuration || durationMinutes === 0) && likeRatio < qr.warningShortMaxLikeRatio && favRatio < qr.warningShortMaxFavRatio) ||
+            (durationMinutes > qr.warningShortMaxDuration && likeRatio < qr.warningLongMaxLikeRatio && favRatio < qr.warningLongMaxFavRatio)
         )) {
-            // 【风控防线：低质劣作避坑】补齐 3000+ 样本区间低转化预警（长视频 > 15 分钟使用更严苛的底线防误判）
+            // 【风控防线：低质劣作避坑】
             return {
                 className: 'q-warning',
                 tag: '⚠️ 谨慎观看',
                 desc: '高播放低评价，含金量较低谨慎点击'
             };
-        } else if (durationMinutes >= 1.5 && play >= 20000 && normLikeRatio >= 0.07 && normFavRatio >= 0.035 && like >= 1500 && favorites >= 800) {
-            // 【T0 顶峰神作】：大样本 + 最低时长门槛 >= 90秒 + 双率时长归一化达标 + 绝对量达标
+        } else if (durationMinutes >= qr.hallOfFameMinDuration && play >= qr.hallOfFameMinPlay && normLikeRatio >= qr.hallOfFameMinNormLike && normFavRatio >= qr.hallOfFameMinNormFav && like >= qr.hallOfFameMinLike && favorites >= qr.hallOfFameMinFav) {
+            // 【T0 顶峰神作】
             return {
                 className: 'q-hall-of-fame',
                 tag: '🏆 殿堂神作',
                 desc: '殿堂级神作，三连爆满无需犹豫'
             };
-        } else if (durationMinutes > 0 && durationMinutes < 1.5 && (
-            (play >= 20000 && like >= 1500 && (likeRatio >= 0.06 || favRatio >= 0.03)) ||
-            (play >= 10000 && like >= 1000 && likeRatio >= 0.08) ||
-            (like >= 30000 && (likeRatio >= 0.03 || favRatio >= 0.015))
+        } else if (durationMinutes > 0 && durationMinutes < qr.viralShortMaxDuration && (
+            (play >= qr.viralShortB1MinPlay && like >= qr.viralShortB1MinLike && (likeRatio >= qr.viralShortB1MinLikeRatio || favRatio >= qr.viralShortB1MinFavRatio)) ||
+            (play >= qr.viralShortB2MinPlay && like >= qr.viralShortB2MinLike && likeRatio >= qr.viralShortB2MinLikeRatio) ||
+            (like >= qr.viralShortB3MinLike && (likeRatio >= qr.viralShortB3MinLikeRatio || favRatio >= qr.viralShortB3MinFavRatio))
         )) {
-            // 【专设独立分类：⚡ 爆款短片】时长 < 90秒，快节奏高完播互动爆款
+            // 【专设独立分类：⚡ 爆款短片】
             return {
                 className: 'q-viral-short',
                 tag: '⚡ 爆款短片',
                 desc: '高能快节奏短片，互动爆棚完播极高'
             };
-        } else if (play < 20000 && like >= 200 && favorites >= 80 && (normLikeRatio >= 0.08 || normFavRatio >= 0.045)) {
-            // 【T2 璞玉遗珠】：中小样本下的极高纯度宝藏（时长加权）
+        } else if (play < qr.hiddenGemMaxPlay && like >= qr.hiddenGemMinLike && favorites >= qr.hiddenGemMinFav && (normLikeRatio >= qr.hiddenGemMinNormLike || normFavRatio >= qr.hiddenGemMinNormFav)) {
+            // 【T2 璞玉遗珠】
             return {
                 className: 'q-hidden-gem',
                 tag: '💎 冷门宝藏',
                 desc: '小众冷门宝藏，播放虽少但纯度极高'
             };
         } else if (isHardcoreMatch) {
-            // 【T1 一流干货】：样本充足、时长门槛 >= 90秒且收藏转化/藏赞比达标（含分区与擦边隔离）
+            // 【T1 一流干货】
             return {
                 className: 'q-hardcore',
                 tag: '💡 硬核干货',
                 desc: '顶级实用干货，建议立即收藏备用'
             };
-        } else if ((play >= 5000 && normLikeRatio >= 0.07 && like >= 400) || (like >= 5000 && normLikeRatio >= 0.045)) {
-            // 【T1 一流口碑】：样本充足且点赞好评清一色（时长加权）
+        } else if ((play >= qr.highRepB1MinPlay && normLikeRatio >= qr.highRepB1MinNormLike && like >= qr.highRepB1MinLike) || (like >= qr.highRepB2MinLike && normLikeRatio >= qr.highRepB2MinNormLike)) {
+            // 【T1 一流口碑】
             return {
                 className: 'q-high-reputation',
                 tag: '⭐ 高口碑佳作',
                 desc: '观众清一色好评，极高品质无踩雷'
             };
-        } else if (play >= 10000 && normLikeRatio >= 0.045 && normFavRatio >= 0.022 && like >= 600 && favorites >= 300) {
-            // 【T1.5 综合标杆】：点赞、收藏、播放全方位均衡达标，六边形无短板综合水准（时长加权）
+        } else if (play >= qr.balancedMinPlay && normLikeRatio >= qr.balancedMinNormLike && normFavRatio >= qr.balancedMinNormFav && like >= qr.balancedMinLike && favorites >= qr.balancedMinFav) {
+            // 【T1.5 综合标杆】
             return {
                 className: 'q-balanced-masterpiece',
                 tag: '🏅 综合标杆',
                 desc: '赞藏双优全面扎实，六边形无短板综合标杆'
             };
         } else if (isDanmakuHigh && isReviewDebated) {
-            // 【焦点级热议】：弹幕密集与评论热烈齐飞（全网大事件/深度探讨/全平台话题焦点）
+            // 【焦点级热议】
             return {
                 className: 'q-opinion-storm',
                 tag: '💥 话题焦点',
                 desc: '弹幕刷屏与评论热议齐飞，全网热议/深度探讨话题焦点'
             };
         } else if (isReviewDebated) {
-            // 【评论深度交锋】：评论区长篇小作文对线（多方观点激烈碰撞/争议焦点）
+            // 【评论深度交锋】
             return {
                 className: 'q-heated-debate',
                 tag: '💬 激辩热议',
                 desc: '评论区高密度交锋对线，观点碰撞引发深度热议'
             };
         } else if (isDanmakuHigh) {
-            // 【弹幕即时高能】：弹幕极度密集（满屏互动、乐子欢呼或现场吵架名场面）
+            // 【弹幕即时高能】
             return {
                 className: 'q-danmaku-carnival',
                 tag: '🔥 弹幕密集',
                 desc: '弹幕密集高频，高能互动、乐子或热议焦点'
             };
         } else {
-            // 【T3 基准良作】：各项指标均衡扎实
+            // 【T3 基准良作】
             return {
                 className: 'q-routine',
                 tag: '🍀 稳健良作',
@@ -4501,13 +4999,15 @@
         }
     });
 
-    // 等待 DOM 就绪后启动历史同步，避免阻塞 @run-at document-start 阶段的首屏脚本初始化
+    // 等待 DOM 就绪后启动历史同步与品质规则静默热更新，避免阻塞 @run-at document-start 阶段的首屏脚本初始化
     if (document.readyState === 'loading') {
         window.addEventListener('DOMContentLoaded', () => {
             startOrResumeHistorySync();
+            refreshQualityRules({ force: false, silent: true });
         }, { once: true });
     } else {
         startOrResumeHistorySync();
+        refreshQualityRules({ force: false, silent: true });
     }
 
     console.log('[Bilibili 搜索净化] 3.1.2 已启动。');
