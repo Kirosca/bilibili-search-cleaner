@@ -192,7 +192,7 @@
             const evalScoreLabel = `  ├─ 封面显性评分: ${isEvalScoreEnabled ? '✅ 已开启' : '❌ 已关闭'}`;
             evalScoreMenuId = registerOrUpdateMenuItem(evalScoreMenuId, MENU_IDS.evalScore, evalScoreLabel, toggleEvalScore);
 
-            const evalRulesAutoLabel = `  ├─ 规则更新方式: ${isEvalRulesAutoUpdate ? '⏱️ 自动' : '✋ 手动'}`;
+            const evalRulesAutoLabel = `  ├─ 规则更新方式: ${isEvalRulesAutoUpdate ? '🤖 自动' : '👆 手动'}`;
             evalRulesAutoMenuId = registerOrUpdateMenuItem(evalRulesAutoMenuId, MENU_IDS.evalRulesAuto, evalRulesAutoLabel, toggleEvalRulesAutoUpdate);
 
             updateQualityRulesMenuItem();
@@ -217,8 +217,8 @@
         registerMenu();
         if (!silent && typeof showCleanerToast === 'function') {
             showCleanerToast(isEvalRulesAutoUpdate
-                ? '⏱️ 品质规则更新：已设为自动'
-                : '✋ 品质规则更新：已设为手动（点击版本号更新）', false, 2200, 'menu:evalRulesAuto');
+                ? '🤖 品质规则更新：已设为自动'
+                : '👆 品质规则更新：已设为手动（点击版本号更新）', false, 2200, 'menu:evalRulesAuto');
         }
         if (isEvalRulesAutoUpdate && typeof scheduleIdleQualityRulesRefresh === 'function') {
             scheduleIdleQualityRulesRefresh();
