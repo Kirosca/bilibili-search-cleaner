@@ -2,7 +2,7 @@
 // @name         Bilibili 去掉搜索无关视频
 // @namespace    http://tampermonkey.net/
 // @version      3.2.0
-// @description  【🏆B站严选】去掉搜索无关视频/12维视频品质分类/自动翻页：1.支持【标题、-排除、#标签、@UP主】语法筛选（支持简繁） 2.视频品质标签与评分 3.无缝瀑布流、筛选常驻与观看历史封面进度条。
+// @description  【🏆B站严选】去掉搜索无关视频/12维视频品质分类/自动翻页：1.支持【标题、-排除、#标签、@UP主】语法筛选 2.视频品质（神作/干货/宝藏/避坑等） 3.无缝瀑布流、筛选常驻与观看历史封面进度条。（支持简繁）
 // @author       Kirosca
 // @match        *://search.bilibili.com/*
 // @icon         https://www.bilibili.com/favicon.ico
