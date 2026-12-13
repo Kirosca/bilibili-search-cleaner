@@ -190,7 +190,7 @@
         registerMenu();
         if (typeof showCleanerToast === 'function') {
             showCleanerToast(isEvalRulesAutoUpdate
-                ? '⏱️ 品质规则更新：已设为自动（每 6 小时静默检查）'
+                ? '⏱️ 品质规则更新：已设为自动'
                 : '✋ 品质规则更新：已设为手动（仅点击菜单时联网）');
         }
         if (isEvalRulesAutoUpdate && typeof scheduleIdleQualityRulesRefresh === 'function') {
@@ -293,6 +293,9 @@
                 delete card.dataset.purifiedQuery;
             });
             filterDOMElements();
+            if (typeof scheduleIdleQualityRulesRefresh === 'function') {
+                scheduleIdleQualityRulesRefresh();
+            }
         } else {
             // 关闭品质标签体系：清空分类筛选状态与持久化记忆、清除锚点
             activeQualityFilters.clear();
@@ -418,7 +421,6 @@
         }
     }
 
-    registerMenu();
     applyDimmedState();
     if (document.documentElement) {
         document.documentElement.classList.toggle('bili-filter-sticky-enabled', isFilterSticky);
@@ -3786,6 +3788,13 @@
             tutorialIntent: compileZoneRegex(DEFAULT_QUALITY_RULES.zones.tutorialIntent, zonesRaw.tutorialIntent),
             seriesIntent: compileZoneRegex(DEFAULT_QUALITY_RULES.zones.seriesIntent, zonesRaw.seriesIntent)
         };
+        // 保留规范化后的正则文本与 flags，避免 JSON.stringify(RegExp) 恒为 "{}" 导致热更新漏检正则变更
+        const zones = {
+            hardcoreBoost: { source: compiledZones.hardcoreBoost.source, flags: compiledZones.hardcoreBoost.flags },
+            entertainment: { source: compiledZones.entertainment.source, flags: compiledZones.entertainment.flags },
+            tutorialIntent: { source: compiledZones.tutorialIntent.source, flags: compiledZones.tutorialIntent.flags },
+            seriesIntent: { source: compiledZones.seriesIntent.source, flags: compiledZones.seriesIntent.flags }
+        };
 
         const tierBands = {};
         Object.keys(DEFAULT_QUALITY_RULES.tierBands).forEach((cls) => {
@@ -3840,6 +3849,7 @@
                 hardcoreZoneDefault,
                 byClass
             },
+            zones,
             compiledZones,
             tierBands,
             scoreModel,
@@ -3928,12 +3938,27 @@
         } catch (e) {}
     }
 
-    // 启动同步加载本地缓存规则（SWR 第一步：零阻塞、断网立即可用）
+    function compareRulesVersion(a, b) {
+        const pa = String(a || '').split('.').map((s) => Number.parseInt(s, 10) || 0);
+        const pb = String(b || '').split('.').map((s) => Number.parseInt(s, 10) || 0);
+        const len = Math.max(pa.length, pb.length);
+        for (let i = 0; i < len; i++) {
+            const va = pa[i] || 0;
+            const vb = pb[i] || 0;
+            if (va !== vb) return va > vb ? 1 : -1;
+        }
+        return 0;
+    }
+
+    // 启动同步加载本地缓存规则（SWR 第一步：零阻塞、断网立即可用；若缓存版本落后于脚本内置新版则丢弃旧缓存）
     function initQualityRulesFromCache() {
         const cached = readQualityRulesCache();
         if (!cached || !cached.rules) return false;
         const normalized = normalizeQualityRules(cached.rules);
         if (!normalized) return false;
+        if (compareRulesVersion(normalized.rulesVersion, DEFAULT_QUALITY_RULES.rulesVersion) < 0) {
+            return false;
+        }
         qualityRulesState.active = normalized;
         qualityRulesState.source = typeof cached.source === 'string' ? cached.source : 'cache';
         qualityRulesState.fetchedAt = Number(cached.fetchedAt) || 0;
@@ -4174,11 +4199,11 @@
         }
     }
 
-    // 延迟到首屏空闲后再发起后台静默检查（仅自动模式下触发），不与 B 站首屏接口与封面图争抢带宽与主线程
+    // 延迟到首屏空闲后再发起后台静默检查（仅品质标签开启且设为自动模式时触发），不与 B 站首屏接口与封面图争抢带宽与主线程
     function scheduleIdleQualityRulesRefresh() {
-        if (!isEvalRulesAutoUpdate) return false;
+        if (!isEvaluationBadge || !isEvalRulesAutoUpdate) return false;
         const trigger = () => {
-            if (!isEvalRulesAutoUpdate) return;
+            if (!isEvaluationBadge || !isEvalRulesAutoUpdate) return;
             refreshQualityRules({ force: false, silent: true, applyImmediately: false });
         };
         if (typeof window.requestIdleCallback === 'function') {
@@ -4464,7 +4489,7 @@
                 return {
                     className: 'q-low-sample',
                     tag: '🌱 样本较少',
-                    desc: '数据样本量较少（播放量 < 3000），暂不作定性评级'
+                    desc: `数据样本量较少（播放量 < ${qr.lowSampleMaxPlay}），暂不作定性评级`
                 };
             }
         } else if (play >= qr.lowSampleMaxPlay && like > 0 && (
@@ -4612,7 +4637,8 @@
             tipLines.push(`📂 分区: ${stat.typename}`);
         }
         if (play > 0) {
-            const bonusCapNote = scoreDetail.rawBonusTotal > 12 ? `，上限封顶` : '';
+            const maxBonusTotal = qualityRulesState.active?.scoreModel?.maxBonusTotal ?? 12;
+            const bonusCapNote = scoreDetail.rawBonusTotal > maxBonusTotal ? `，上限封顶` : '';
             const bonusPart = scoreDetail.bonusTotal !== 0
                 ? (scoreDetail.bonusTotal > 0 ? ` + 词条${scoreDetail.bonusTotal}${bonusCapNote}` : ` - 词条${Math.abs(scoreDetail.bonusTotal)}`)
                 : '';

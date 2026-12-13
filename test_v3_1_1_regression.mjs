@@ -97,8 +97,8 @@ function loadUserscriptExports(initialHref = 'https://search.bilibili.com/all?ke
     cancelAnimationFrame: noop,
     queueMicrotask: (fn) => Promise.resolve().then(fn),
     localStorage: storageMock,
-    GM_registerMenuCommand: () => 1,
-    GM_unregisterMenuCommand: noop,
+    GM_registerMenuCommand: overrides.GM_registerMenuCommand || (() => 1),
+    GM_unregisterMenuCommand: overrides.GM_unregisterMenuCommand || noop,
     GM_getValue: (k, def) => (gmStore.has(k) ? gmStore.get(k) : def),
     GM_setValue: (k, v) => gmStore.set(k, v),
     GM_xmlhttpRequest: overrides.GM_xmlhttpRequest,
@@ -697,6 +697,55 @@ async function runQualityRulesHotReloadTests() {
   assert.notEqual(afterQ.className, 'q-hall-of-fame', '手动热更新提高殿堂门槛后应即时生效');
   const afterScore = rCtx.computeScoreBreakdown(rCtx.computeQualityMetrics(probeStat), 'q-hall-of-fame');
   assert.equal(afterScore.base, 75, '手动热更新修改底分后应即时生效');
+
+  // 8.10 仅修改 zones 正则且不改版本号时，applyQualityRulesAndRefresh 应识别为 changed === true
+  const regexOnlyRules = structuredClone(remoteRules);
+  regexOnlyRules.zones.hardcoreBoost.source = `${regexOnlyRules.zones.hardcoreBoost.source}|量子计算`;
+  const regexRes = rCtx.applyQualityRulesAndRefresh(regexOnlyRules, 'test-regex', false);
+  assert.equal(regexRes.changed, true, '仅修改 zones 正则时变更检测应返回 changed === true');
+
+  // 8.11 启动期旧版本本地缓存不应降级脚本内置新版规则；且启动期仅注册一次菜单（不重复）
+  const staleRules = structuredClone(fileRules);
+  staleRules.rulesVersion = '2026.12.10.1';
+  let regMenuCalls = 0;
+  let unregMenuCalls = 0;
+  const staleCtx = loadUserscriptExports('https://search.bilibili.com/all?keyword=Rust', {
+    localStorageInit: {
+      bili_cleaner_quality_rules_cache_v1: JSON.stringify({
+        rules: staleRules,
+        source: 'jsdMirror(国内)',
+        fetchedAt: Date.now(),
+      }),
+    },
+    GM_registerMenuCommand: () => ++regMenuCalls,
+    GM_unregisterMenuCommand: () => { unregMenuCalls++; },
+  });
+  assert.equal(staleCtx.qualityRulesState.active.rulesVersion, fileRules.rulesVersion, '旧版本缓存不应覆盖脚本内置新版规则');
+  assert.equal(staleCtx.qualityRulesState.source, 'builtin', '旧版本缓存被忽略后应保持 builtin 来源');
+  assert.equal(unregMenuCalls, 0, '启动期不应重复注册并注销菜单');
+  assert.ok(regMenuCalls > 0, '启动期应正常注册一次菜单');
+
+  // 8.12 关闭「视频品质标签」时，空闲调度应直接跳过，不发起规则请求
+  const badgeOffCtx = loadUserscriptExports('https://search.bilibili.com/all?keyword=Rust', {
+    localStorageInit: { bili_cleaner_eval_badge: 'false' },
+  });
+  assert.equal(badgeOffCtx.scheduleIdleQualityRulesRefresh(), false, '关闭视频品质标签后不应调度后台规则拉取');
+
+  // 8.13 未登录用户手动开启观看历史时应安全退出且不触发 IndexedDB
+  let unloggedDbOpened = false;
+  const unloggedCtx = loadUserscriptExports('https://search.bilibili.com/all?keyword=Rust', {
+    cookie: 'buvid3=guest_only',
+    localStorageInit: { bili_cleaner_history_progress: 'true' },
+    indexedDB: {
+      open() {
+        unloggedDbOpened = true;
+        return {};
+      },
+    },
+  });
+  await unloggedCtx.startOrResumeHistorySync({ notifyUnlogged: true });
+  assert.equal(unloggedDbOpened, false, '未登录状态下开启观看历史不应打开 IndexedDB');
+  assert.equal(unloggedCtx.historyState.isSyncing, false, '未登录退出后应释放同步锁');
 }
 
 runTests();
