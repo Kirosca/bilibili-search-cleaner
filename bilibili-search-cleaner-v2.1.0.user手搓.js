@@ -182,13 +182,14 @@
     }
 
     // 切换品质规则更新方式（默认自动；手动模式下不主动发起后台规则请求）
-    function toggleEvalRulesAutoUpdate() {
+    function toggleEvalRulesAutoUpdate(options) {
+        const silent = Boolean(options && options.silent);
         isEvalRulesAutoUpdate = !isEvalRulesAutoUpdate;
         try {
             localStorage.setItem('bili_cleaner_eval_rules_auto', String(isEvalRulesAutoUpdate));
         } catch (e) {}
         registerMenu();
-        if (typeof showCleanerToast === 'function') {
+        if (!silent && typeof showCleanerToast === 'function') {
             showCleanerToast(isEvalRulesAutoUpdate
                 ? '⏱️ 品质规则更新：已设为自动'
                 : '✋ 品质规则更新：已设为手动（仅点击菜单时联网）');
@@ -199,7 +200,8 @@
     }
 
     // 切换搜索语法过滤状态并持久化配置（默认关闭；关闭后停止接口脱壳并保留广告剔除与品质筛选）
-    function toggleSyntaxFilter() {
+    function toggleSyntaxFilter(options) {
+        const silent = Boolean(options && options.silent);
         isSyntaxFilter = !isSyntaxFilter;
         localStorage.setItem('bili_cleaner_syntax_filter', String(isSyntaxFilter));
         registerMenu();
@@ -208,48 +210,62 @@
             delete card.dataset.purifiedQuery;
         });
         filterDOMElements();
+        if (!silent && typeof showCleanerToast === 'function') {
+            showCleanerToast(`🗝️ 搜索语法过滤：${isSyntaxFilter ? '已开启' : '已关闭'}`);
+        }
     }
 
     // 一键全开 / 全关所有功能（严格按顺序依次调用现有菜单方法，最后开关【无缝瀑布流】）
     function toggleAllFeatures() {
         const isAllEnabled = isSyntaxFilter && isFilterSticky && isDimmed && isWaterfall && isEvaluationBadge && isHistoryProgress;
         const targetState = !isAllEnabled;
+        const summaryToast = targetState ? '⚡ 一键全开/全关：已全部开启' : '⚡ 一键全开/全关：已全部关闭';
 
         // 0. 搜索语法过滤
         if (isSyntaxFilter !== targetState) {
-            toggleSyntaxFilter();
+            toggleSyntaxFilter({ silent: true });
         }
 
         // 1. 搜索筛选常驻
         if (isFilterSticky !== targetState) {
-            toggleFilterSticky();
+            toggleFilterSticky({ silent: true });
         }
 
         // 2. 虚化显示模糊内容
         if (isDimmed !== targetState) {
-            toggleDimmed();
+            toggleDimmed({ silent: true });
         }
 
         // 3. 视频品质标签
         if (isEvaluationBadge !== targetState) {
-            toggleEvaluationBadge();
+            toggleEvaluationBadge({ silent: true });
         }
 
         // 4. 观看历史进度条
         if (isHistoryProgress !== targetState) {
-            toggleHistoryProgress();
+            toggleHistoryProgress({ silent: true });
         }
 
         // 5. 最后开关【无缝瀑布流】（以安全处理可能的页面重载或路由复位）
         if (isWaterfall !== targetState) {
-            toggleWaterfall();
+            if (typeof queuePendingToast === 'function') {
+                queuePendingToast(summaryToast);
+            }
+            if (typeof showCleanerToast === 'function') {
+                showCleanerToast(summaryToast);
+            }
+            toggleWaterfall({ silent: true });
         } else {
             registerMenu();
+            if (typeof showCleanerToast === 'function') {
+                showCleanerToast(summaryToast);
+            }
         }
     }
 
     // 切换评价体系显示范围（仅精选 vs 全部展示）
-    function toggleEvalMode() {
+    function toggleEvalMode(options) {
+        const silent = Boolean(options && options.silent);
         isEvalFullMode = !isEvalFullMode;
         localStorage.setItem('bili_cleaner_eval_full_mode', String(isEvalFullMode));
         registerMenu();
@@ -259,10 +275,14 @@
             delete card.dataset.purifiedQuery;
         });
         filterDOMElements();
+        if (!silent && typeof showCleanerToast === 'function') {
+            showCleanerToast(`🏷️ 标签可见范围：${isEvalFullMode ? '📑 全部展示' : '✨ 仅精选'}`);
+        }
     }
 
     // 切换观看历史进度条开关并持久化配置（默认关闭）
-    function toggleHistoryProgress() {
+    function toggleHistoryProgress(options) {
+        const silent = Boolean(options && options.silent);
         isHistoryProgress = !isHistoryProgress;
         localStorage.setItem('bili_cleaner_history_progress', String(isHistoryProgress));
         registerMenu();
@@ -272,15 +292,23 @@
                 historyState.abortRequested = true;
             }
             document.querySelectorAll('.bili-cover-card__progress').forEach(el => el.remove());
-            showCleanerToast('📺 观看历史进度条：已关闭');
-        } else if (typeof startOrResumeHistorySync === 'function') {
-            historyState.abortRequested = false;
-            startOrResumeHistorySync({ notifyUnlogged: true });
+            if (!silent && typeof showCleanerToast === 'function') {
+                showCleanerToast('📺 观看历史进度条：已关闭');
+            }
+        } else {
+            if (!silent && typeof showCleanerToast === 'function') {
+                showCleanerToast('📺 观看历史进度条：已开启');
+            }
+            if (typeof startOrResumeHistorySync === 'function') {
+                historyState.abortRequested = false;
+                startOrResumeHistorySync({ notifyUnlogged: !silent });
+            }
         }
     }
 
     // 切换视频评价体系显示状态并持久化配置（默认开启）
-    function toggleEvaluationBadge() {
+    function toggleEvaluationBadge(options) {
+        const silent = Boolean(options && options.silent);
         isEvaluationBadge = !isEvaluationBadge;
         localStorage.setItem('bili_cleaner_eval_badge', String(isEvaluationBadge));
         registerMenu();
@@ -315,6 +343,9 @@
             });
             filterDOMElements();
         }
+        if (!silent && typeof showCleanerToast === 'function') {
+            showCleanerToast(`🏷️ 视频品质标签：${isEvaluationBadge ? '已开启' : '已关闭'}`);
+        }
     }
 
     // 应用视频评价体系的 CSS 根类名
@@ -332,11 +363,15 @@
     }
 
     // 切换封面显性评分显示状态并持久化配置（O(1) 根类名切换，1000+ 卡片零重算）
-    function toggleEvalScore() {
+    function toggleEvalScore(options) {
+        const silent = Boolean(options && options.silent);
         isEvalScoreEnabled = !isEvalScoreEnabled;
         localStorage.setItem('bili_cleaner_eval_score', String(isEvalScoreEnabled));
         applyEvalScoreState();
         registerMenu();
+        if (!silent && typeof showCleanerToast === 'function') {
+            showCleanerToast(`⭐ 封面显性评分：${isEvalScoreEnabled ? '已开启' : '已关闭'}`);
+        }
     }
 
     // 应用虚化显示模糊内容的 CSS 根类名
@@ -347,7 +382,8 @@
     }
 
     // 切换虚化显示模糊内容状态并持久化配置（O(1) 根类名切换，1000+ 卡片零重算零卡顿）
-    function toggleDimmed() {
+    function toggleDimmed(options) {
+        const silent = Boolean(options && options.silent);
         isDimmed = !isDimmed;
         localStorage.setItem('bili_cleaner_dimmed', String(isDimmed));
         applyDimmedState();
@@ -359,21 +395,38 @@
         if (typeof WaterfallLifecycle !== 'undefined') {
             requestAnimationFrame(() => WaterfallLifecycle.sync('filter'));
         }
+        if (!silent && typeof showCleanerToast === 'function') {
+            showCleanerToast(`🌫️ 虚化显示模糊内容：${isDimmed ? '已开启' : '已关闭'}`);
+        }
     }
 
     // 切换搜索筛选常驻状态并更新样式
-    function toggleFilterSticky() {
+    function toggleFilterSticky(options) {
+        const silent = Boolean(options && options.silent);
         isFilterSticky = !isFilterSticky;
         localStorage.setItem('bili_cleaner_sticky_filter', String(isFilterSticky));
         registerMenu();
         applyFilterStickyState();
+        if (!silent && typeof showCleanerToast === 'function') {
+            showCleanerToast(`⚓ 搜索筛选常驻：${isFilterSticky ? '已开启' : '已关闭'}`);
+        }
     }
 
     // 切换瀑布流状态并在复位后刷新或跳转至第 1 页
-    function toggleWaterfall() {
+    function toggleWaterfall(options) {
+        const silent = Boolean(options && options.silent);
         isWaterfall = !isWaterfall;
         localStorage.setItem('bili_cleaner_waterfall', String(isWaterfall));
         registerMenu();
+        if (!silent) {
+            const msg = `🌊 无缝瀑布流：${isWaterfall ? '已开启' : '已关闭'}`;
+            if (typeof queuePendingToast === 'function') {
+                queuePendingToast(msg);
+            }
+            if (typeof showCleanerToast === 'function') {
+                showCleanerToast(msg);
+            }
+        }
 
         // 1. 优先触发官方分页组件的「第 1 页」按钮，通知 B 站内部路由与状态回到首页
         try {
@@ -764,29 +817,30 @@
         }
         #bili-cleaner-toast {
             position: fixed;
-            left: 24px;
-            bottom: 24px;
-            background: var(--bg1_float, rgba(255, 255, 255, 0.95));
-            border: 1px solid rgba(0, 174, 236, 0.45);
-            box-shadow: 0 4px 14px rgba(0, 0, 0, 0.14);
-            color: var(--v_text1, #18191c);
-            padding: 8px 14px;
-            border-radius: 18px;
+            bottom: 32px;
+            left: 50%;
+            max-width: min(92vw, 520px);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            background: rgba(24, 25, 28, 0.88);
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24);
+            color: #ffffff;
+            padding: 9px 16px;
+            border-radius: 10px;
             font-size: 13px;
-            font-weight: 600;
+            font-weight: 500;
             z-index: 100000;
             backdrop-filter: blur(8px);
             pointer-events: none;
             opacity: 0;
-            transform: translateY(8px);
-            transition: opacity 0.2s ease, transform 0.2s ease;
+            transform: translate(-50%, 16px);
+            transition: opacity 0.22s ease, transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
         }
         #bili-cleaner-toast.show {
             opacity: 1;
-            transform: translateY(0);
-        }
-        html.bili-waterfall-enabled #bili-cleaner-toast {
-            bottom: 72px;
+            transform: translate(-50%, 0);
         }
         #bili-waterfall-badge {
             position: fixed;
@@ -1417,9 +1471,32 @@
     });
     observer.observe(document.documentElement, { childList: true, subtree: true });
 
+    const PENDING_TOAST_KEY = 'bili_cleaner_pending_toast';
+    function queuePendingToast(msg) {
+        try {
+            sessionStorage.setItem(PENDING_TOAST_KEY, JSON.stringify({ msg, ts: Date.now() }));
+        } catch (e) {}
+    }
+    function consumePendingToast() {
+        try {
+            const raw = sessionStorage.getItem(PENDING_TOAST_KEY);
+            if (!raw) return;
+            sessionStorage.removeItem(PENDING_TOAST_KEY);
+            const parsed = JSON.parse(raw);
+            if (parsed && typeof parsed.msg === 'string' && Date.now() - Number(parsed.ts || 0) < 10000) {
+                showCleanerToast(parsed.msg);
+            }
+        } catch (e) {}
+    }
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', () => requestAnimationFrame(consumePendingToast), { once: true });
+    } else {
+        requestAnimationFrame(consumePendingToast);
+    }
+
     // 8. 快捷键支持：'/' 快速聚焦搜索框；'Alt+Q' 切换搜索语法过滤并展示轻量 Toast
     let toastTimer = null;
-    function showCleanerToast(msg, persist = false) {
+    function showCleanerToast(msg, persist = false, durationMs = 2200) {
         if (!document.body) return;
         let toast = document.getElementById('bili-cleaner-toast');
         if (!toast) {
@@ -1439,7 +1516,7 @@
         if (!persist) {
             toastTimer = setTimeout(() => {
                 toast.classList.remove('show');
-            }, 1500);
+            }, durationMs);
         }
     }
 
@@ -1472,12 +1549,11 @@
             return;
         }
 
-        // 当按下 Alt + Q 时切换【搜索语法过滤】并在左下角弹出轻量 Toast 提示
+        // 当按下 Alt + Q 时切换【搜索语法过滤】并在底部弹出轻量 Toast 提示
         if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.code === 'KeyQ' || (e.key && e.key.toLowerCase() === 'q'))) {
             if (!isEditing) {
                 e.preventDefault();
                 toggleSyntaxFilter();
-                showCleanerToast(`🗝️ 搜索语法过滤：${isSyntaxFilter ? '已开启' : '已关闭'}`);
             }
         }
     });
