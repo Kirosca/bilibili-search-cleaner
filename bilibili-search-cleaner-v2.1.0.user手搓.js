@@ -306,33 +306,59 @@
         }
     }
 
-    // 切换观看历史进度条开关并持久化配置（默认关闭）
+    // 切换观看历史进度条开关并持久化配置（默认关闭；首次开启前弹出自定义轻确认框）
     function toggleHistoryProgress(options) {
         const silent = Boolean(options && options.silent);
-        isHistoryProgress = !isHistoryProgress;
-        localStorage.setItem('bili_cleaner_history_progress', String(isHistoryProgress));
-        registerMenu();
+        const applyToggle = () => {
+            isHistoryProgress = !isHistoryProgress;
+            localStorage.setItem('bili_cleaner_history_progress', String(isHistoryProgress));
+            registerMenu();
 
-        if (!isHistoryProgress) {
-            if (typeof historyState !== 'undefined') {
-                historyState.abortRequested = true;
+            if (!isHistoryProgress) {
+                if (typeof historyState !== 'undefined') {
+                    historyState.abortRequested = true;
+                }
+                if (typeof dismissPersistToast === 'function') {
+                    dismissPersistToast();
+                }
+                document.querySelectorAll('.bili-cover-card__progress').forEach(el => el.remove());
+                if (!silent && typeof showCleanerToast === 'function') {
+                    showCleanerToast('📺 观看历史进度条：已关闭', false, 2200, 'menu:history');
+                }
+            } else {
+                if (!silent && typeof showCleanerToast === 'function') {
+                    showCleanerToast('📺 观看历史进度条：已开启', false, 2200, 'menu:history');
+                }
+                if (typeof startOrResumeHistorySync === 'function') {
+                    historyState.abortRequested = false;
+                    startOrResumeHistorySync({ notifyUnlogged: !silent });
+                }
             }
-            if (typeof dismissPersistToast === 'function') {
-                dismissPersistToast();
-            }
-            document.querySelectorAll('.bili-cover-card__progress').forEach(el => el.remove());
-            if (!silent && typeof showCleanerToast === 'function') {
-                showCleanerToast('📺 观看历史进度条：已关闭', false, 2200, 'menu:history');
-            }
-        } else {
-            if (!silent && typeof showCleanerToast === 'function') {
-                showCleanerToast('📺 观看历史进度条：已开启', false, 2200, 'menu:history');
-            }
-            if (typeof startOrResumeHistorySync === 'function') {
-                historyState.abortRequested = false;
-                startOrResumeHistorySync({ notifyUnlogged: !silent });
+        };
+
+        if (!isHistoryProgress && !silent) {
+            let alreadyConfirmed = false;
+            try {
+                alreadyConfirmed = localStorage.getItem('bili_cleaner_history_sync_confirmed') === 'true';
+            } catch (e) {}
+            const alreadySynced = typeof historyState !== 'undefined' && Boolean(historyState.isCompleted);
+            if (!alreadyConfirmed && !alreadySynced && typeof showCleanerConfirm === 'function') {
+                showCleanerConfirm({
+                    title: '📺 开启观看历史进度条',
+                    desc: '首次开启需要将你的 B 站观看记录同步至本机浏览器，以便在视频封面展示已看进度。\n数据仅保存在本地，不上传任何服务器；首次同步完成后后续仅自动增量更新。',
+                    confirmText: '开始同步',
+                    cancelText: '暂不开启'
+                }).then((ok) => {
+                    if (!ok || isHistoryProgress) return;
+                    try {
+                        localStorage.setItem('bili_cleaner_history_sync_confirmed', 'true');
+                    } catch (e) {}
+                    applyToggle();
+                });
+                return;
             }
         }
+        applyToggle();
     }
 
     // 切换视频评价体系显示状态并持久化配置（默认开启）
@@ -895,6 +921,134 @@
         .bili-cleaner-toast.hide {
             opacity: 0;
             transform: translateY(-6px) scale(0.96);
+        }
+        #bili-cleaner-confirm-mask {
+            position: fixed !important;
+            top: 0 !important;
+            left: 0 !important;
+            width: 100vw !important;
+            height: 100vh !important;
+            margin: 0 !important;
+            padding: 16px !important;
+            box-sizing: border-box !important;
+            z-index: 100001 !important;
+            display: flex !important;
+            align-items: center !important;
+            justify-content: center !important;
+            background: rgba(0, 0, 0, 0.45);
+            backdrop-filter: blur(4px);
+            opacity: 0;
+            transition: opacity 0.18s ease;
+        }
+        #bili-cleaner-confirm-mask.show {
+            opacity: 1;
+        }
+        .bili-cleaner-confirm-card {
+            width: 100%;
+            max-width: 390px;
+            margin: 0 !important;
+            flex-shrink: 0;
+            background: var(--bg1_float, #ffffff);
+            color: var(--v_text1, #18191c);
+            border: 1px solid rgba(0, 0, 0, 0.08);
+            border-radius: 14px;
+            box-shadow: 0 16px 40px rgba(0, 0, 0, 0.18);
+            padding: 20px 22px 18px;
+            box-sizing: border-box;
+            transform: scale(0.96);
+            transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+        }
+        #bili-cleaner-confirm-mask.show .bili-cleaner-confirm-card {
+            transform: scale(1);
+        }
+        .bili-cleaner-confirm-title {
+            font-size: 16px;
+            font-weight: 600;
+            line-height: 1.4;
+            margin: 0 0 10px;
+            color: var(--v_text1, #18191c);
+        }
+        .bili-cleaner-confirm-desc {
+            font-size: 13px;
+            line-height: 1.65;
+            margin: 0 0 18px;
+            color: var(--v_text2, #61666d);
+            white-space: pre-line;
+        }
+        .bili-cleaner-confirm-actions {
+            display: flex;
+            justify-content: flex-end;
+            gap: 10px;
+        }
+        .bili-cleaner-confirm-btn {
+            appearance: none;
+            border: none;
+            border-radius: 8px;
+            padding: 8px 16px;
+            font-size: 13px;
+            font-weight: 500;
+            cursor: pointer;
+            transition: background 0.15s ease, opacity 0.15s ease;
+        }
+        .bili-cleaner-confirm-btn.cancel {
+            background: rgba(128, 128, 128, 0.12);
+            color: var(--v_text1, #18191c);
+        }
+        .bili-cleaner-confirm-btn.cancel:hover {
+            background: rgba(128, 128, 128, 0.2);
+        }
+        .bili-cleaner-confirm-btn.primary {
+            background: #00aeec;
+            color: #ffffff;
+        }
+        .bili-cleaner-confirm-btn.primary:hover {
+            background: #00a1d6;
+        }
+        body.dark .bili-cleaner-confirm-card,
+        html.night-mode .bili-cleaner-confirm-card {
+            background: #232529;
+            color: #f1f2f3;
+            border-color: rgba(255, 255, 255, 0.12);
+            box-shadow: 0 18px 44px rgba(0, 0, 0, 0.55);
+        }
+        body.dark .bili-cleaner-confirm-title,
+        html.night-mode .bili-cleaner-confirm-title {
+            color: #f1f2f3;
+        }
+        body.dark .bili-cleaner-confirm-desc,
+        html.night-mode .bili-cleaner-confirm-desc {
+            color: #a2a7ae;
+        }
+        body.dark .bili-cleaner-confirm-btn.cancel,
+        html.night-mode .bili-cleaner-confirm-btn.cancel {
+            background: rgba(255, 255, 255, 0.1);
+            color: #e3e5e7;
+        }
+        body.dark .bili-cleaner-confirm-btn.cancel:hover,
+        html.night-mode .bili-cleaner-confirm-btn.cancel:hover {
+            background: rgba(255, 255, 255, 0.16);
+        }
+        @media (prefers-color-scheme: dark) {
+            .bili-cleaner-confirm-card {
+                background: #232529;
+                color: #f1f2f3;
+                border-color: rgba(255, 255, 255, 0.12);
+                box-shadow: 0 18px 44px rgba(0, 0, 0, 0.55);
+            }
+            .bili-cleaner-confirm-title {
+                color: #f1f2f3;
+            }
+            .bili-cleaner-confirm-desc {
+                color: #a2a7ae;
+            }
+            .bili-cleaner-confirm-btn.cancel {
+                background: rgba(255, 255, 255, 0.1);
+                color: #e3e5e7;
+            }
+            .bili-cleaner-confirm-btn.cancel:hover {
+                background: rgba(255, 255, 255, 0.16);
+            }
         }
         #bili-waterfall-badge {
             position: fixed;
@@ -1631,6 +1785,91 @@
         void toast.offsetWidth;
         toast.classList.add('show');
         toast._timer = setTimeout(() => removeToastItem(toast), durationMs);
+    }
+
+    // 自定义轻量确认弹窗（深浅模式自适应，支持 Esc / 点击遮罩关闭）
+    function showCleanerConfirm({ title = '确认操作', desc = '', confirmText = '确定', cancelText = '取消' } = {}) {
+        return new Promise((resolve) => {
+            if (!document.body) {
+                resolve(typeof window !== 'undefined' && typeof window.confirm === 'function'
+                    ? window.confirm(`${title}\n\n${desc}`)
+                    : false);
+                return;
+            }
+            const prevMask = document.getElementById('bili-cleaner-confirm-mask');
+            if (prevMask && prevMask.parentNode) {
+                prevMask.parentNode.removeChild(prevMask);
+            }
+
+            const mask = document.createElement('div');
+            mask.id = 'bili-cleaner-confirm-mask';
+
+            const card = document.createElement('div');
+            card.className = 'bili-cleaner-confirm-card';
+            card.setAttribute('role', 'dialog');
+            card.setAttribute('aria-modal', 'true');
+
+            const titleEl = document.createElement('div');
+            titleEl.className = 'bili-cleaner-confirm-title';
+            titleEl.textContent = title;
+
+            const descEl = document.createElement('div');
+            descEl.className = 'bili-cleaner-confirm-desc';
+            descEl.textContent = desc;
+
+            const actionsEl = document.createElement('div');
+            actionsEl.className = 'bili-cleaner-confirm-actions';
+
+            const cancelBtn = document.createElement('button');
+            cancelBtn.type = 'button';
+            cancelBtn.className = 'bili-cleaner-confirm-btn cancel';
+            cancelBtn.textContent = cancelText;
+
+            const confirmBtn = document.createElement('button');
+            confirmBtn.type = 'button';
+            confirmBtn.className = 'bili-cleaner-confirm-btn primary';
+            confirmBtn.textContent = confirmText;
+
+            actionsEl.appendChild(cancelBtn);
+            actionsEl.appendChild(confirmBtn);
+            card.appendChild(titleEl);
+            card.appendChild(descEl);
+            card.appendChild(actionsEl);
+            mask.appendChild(card);
+            document.body.appendChild(mask);
+
+            let settled = false;
+            const close = (result) => {
+                if (settled) return;
+                settled = true;
+                document.removeEventListener('keydown', onKeyDown, true);
+                mask.classList.remove('show');
+                const cleanup = () => {
+                    if (mask.parentNode) mask.parentNode.removeChild(mask);
+                };
+                mask.addEventListener('transitionend', cleanup, { once: true });
+                setTimeout(cleanup, 240);
+                resolve(result);
+            };
+            const onKeyDown = (e) => {
+                if (e.key === 'Escape') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    close(false);
+                }
+            };
+
+            cancelBtn.addEventListener('click', () => close(false));
+            confirmBtn.addEventListener('click', () => close(true));
+            mask.addEventListener('click', (e) => {
+                if (e.target === mask) close(false);
+            });
+            document.addEventListener('keydown', onKeyDown, true);
+
+            void mask.offsetWidth;
+            mask.classList.add('show');
+            try { confirmBtn.focus({ preventScroll: true }); } catch (e) {}
+        });
     }
 
     // 获取当前页面中的搜索输入框元素
@@ -5194,7 +5433,7 @@
         };
 
         if (page > 0) {
-            showCleanerToast(`⏳ 观看历史续抓中：第 ${page + 1} 页（已存 ${historyState.map.size} 条）`, true);
+            showCleanerToast(`⏳ 观看历史续抓中：第 ${page + 1} 页...`, true);
         } else {
             showCleanerToast('⏳ 观看历史总量抓取中：第 1 页...', true);
         }
@@ -5251,13 +5490,14 @@
                     await writeChain;
                     if (lastWriteError) throw lastWriteError;
                     historyState.isCompleted = true;
-                    showCleanerToast(`✅ 历史总量抓取完成（共 ${nextMeta.initialTotalCount} 条）`);
+                    try { localStorage.setItem('bili_cleaner_history_sync_confirmed', 'true'); } catch (e) {}
+                    showCleanerToast(`✅ 观看历史抓取完成（共 ${page} 页）`);
                     refreshAllHistoryProgress();
                     break;
                 }
 
-                // 常驻刷新当前总量抓取进度（页数与累计去重条数）
-                showCleanerToast(`⏳ 观看历史总量抓取中：第 ${page} 页（已存 ${historyState.map.size} 条）`, true);
+                // 常驻刷新当前总量抓取进度（仅展示页数）
+                showCleanerToast(`⏳ 观看历史总量抓取中：第 ${page} 页...`, true);
 
                 max = cursor.max;
                 viewAt = cursor.view_at;
@@ -5401,6 +5641,7 @@
 
             if (meta && meta.status === 'completed') {
                 historyState.isCompleted = true;
+                try { localStorage.setItem('bili_cleaner_history_sync_confirmed', 'true'); } catch (e) {}
                 refreshAllHistoryProgress();
                 shouldRunColdIncremental = true;
                 return;
