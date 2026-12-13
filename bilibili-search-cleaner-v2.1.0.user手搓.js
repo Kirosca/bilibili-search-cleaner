@@ -3899,7 +3899,7 @@
             const srcName = qualityRulesState.pendingSource || 'cache';
             const res = applyQualityRulesAndRefresh(raw, srcName, true);
             if (res && res.applied && typeof showCleanerToast === 'function') {
-                showCleanerToast(`🏷️ 品质规则已应用至 v${res.version}（${srcName}）`);
+                showCleanerToast(`🏷️ 品质规则已应用至 v${res.version}`);
             }
             return Promise.resolve({ ok: true, fromPending: true, ...res });
         }
@@ -4182,8 +4182,8 @@
             if (res && res.applied) {
                 if (!silent && typeof showCleanerToast === 'function') {
                     const statusText = res.changed
-                        ? `已热更新至 v${res.version}（${sourceName}）`
-                        : `已是最新规则 v${res.version}（${sourceName}）`;
+                        ? `已热更新至 v${res.version}`
+                        : `已是最新 v${res.version}`;
                     showCleanerToast(`🏷️ 品质规则${statusText}`);
                 }
                 return { ok: true, ...res };
