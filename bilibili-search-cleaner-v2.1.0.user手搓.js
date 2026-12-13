@@ -275,7 +275,7 @@
             showCleanerToast('📺 观看历史进度条：已关闭');
         } else if (typeof startOrResumeHistorySync === 'function') {
             historyState.abortRequested = false;
-            startOrResumeHistorySync();
+            startOrResumeHistorySync({ notifyUnlogged: true });
         }
     }
 
@@ -5140,7 +5140,7 @@
     }
 
     // 入口调度：加载本地缓存，已完成则直接渲染并后台增量同步，未完成则执行首次全量抓取或断点续抓
-    async function startOrResumeHistorySync() {
+    async function startOrResumeHistorySync({ notifyUnlogged = false } = {}) {
         if (!isHistoryProgress || !isVideoSearchPath() || historyState.isSyncing) return;
         historyState.isSyncing = true;
         historyState.abortRequested = false;
@@ -5148,7 +5148,12 @@
 
         try {
             const mid = await resolveHistoryMid();
-            if (!mid) return;
+            if (!mid) {
+                if (notifyUnlogged && typeof showCleanerToast === 'function') {
+                    showCleanerToast('📺 观看历史进度条：当前未登录 B 站，登录后将自动同步');
+                }
+                return;
+            }
 
             const { meta, items } = await loadHistoryFromDb(mid);
             historyState.map.clear();
