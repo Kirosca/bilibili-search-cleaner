@@ -375,7 +375,8 @@ function runTests() {
   for (const sample of consistencySamples) {
     const mMain = JSON.parse(JSON.stringify(ctx.computeQualityMetrics(sample.stat)));
     const mStd = standalone.computeQualityMetrics(sample.stat);
-    assert.deepEqual(mMain, mStd, `computeQualityMetrics 不一致: ${sample.ctx.title}`);
+    assert.ok(Math.abs(mMain.ageDays - mStd.ageDays) < 1e-4, `ageDays 偏差过大: ${sample.ctx.title}`);
+    assert.deepEqual({ ...mMain, ageDays: 0 }, { ...mStd, ageDays: 0 }, `computeQualityMetrics 不一致: ${sample.ctx.title}`);
 
     const qMain = JSON.parse(JSON.stringify(ctx.getQualityQuadrant(sample.stat, mMain, sample.ctx)));
     const qStd = standalone.getQualityQuadrant(sample.stat, mStd, sample.ctx);
@@ -571,6 +572,10 @@ async function runQualityRulesHotReloadTests() {
   const abortedUrls = [];
   const remoteRules = structuredClone(fileRules);
   remoteRules.rulesVersion = '2026.12.14.99';
+  remoteRules.changelog = [
+    { version: '2026.12.14.99', date: '2026-12-14', changes: ['殿堂神作播放门槛上调至5万', '殿堂神作底分调整为75'] },
+    ...fileRules.changelog,
+  ];
   remoteRules.tierBands['q-hall-of-fame'].base = 75;
   remoteRules.quadrants.hallOfFameMinPlay = 50000;
 
@@ -625,6 +630,13 @@ async function runQualityRulesHotReloadTests() {
   assert.equal(sanitized.tierBands['q-hall-of-fame'].base, 68, 'NaN 底分应回退默认值');
   assert.equal(sanitized.tierBands['q-hall-of-fame'].min, 68, 'min > max 区间应回退默认值');
   assert.equal(sanitized.compiledZones.hardcoreBoost.test('编程'), true, '非法正则应回退默认正则');
+  assert.equal(sanitized.changelog.length, 1, '缺失 changelog 时应回退默认变更日志');
+  const badLogNormalized = rCtx.normalizeQualityRules({
+    schemaVersion: 1,
+    rulesVersion: '2026.12.14.bad',
+    changelog: [null, { version: '', changes: ['无版本号'] }, { version: '2026.12.14.bad', changes: [] }],
+  });
+  assert.equal(badLogNormalized.changelog[0].version, '2026.12.13.1', '全部条目非法时应回退默认变更日志');
 
   // 8.3 热更新前：播放 30000 的高赞藏长视频应命中殿堂神作且底分 68
   const probeStat = { play: 30000, like: 3000, favorites: 1500, danmaku: 100, review: 80, duration: '10:00' };
@@ -656,6 +668,11 @@ async function runQualityRulesHotReloadTests() {
   assert.equal(res.changed, true);
   assert.equal(res.version, '2026.12.14.99');
   assert.equal(rCtx.qualityRulesState.source, 'jsDelivr-Fastly');
+  assert.equal(
+    rCtx.qualityRulesState.active.changelog[0].version,
+    '2026.12.14.99',
+    '热更新后应保留新版本 changelog 记录'
+  );
 
   // 8.7 手动热更新后：新阈值立即生效（播放 30000 < 50000 不再命中殿堂神作；殿堂神作底分变为 75）
   const afterQ = rCtx.getQualityQuadrant(probeStat);

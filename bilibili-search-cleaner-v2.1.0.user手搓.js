@@ -3516,6 +3516,15 @@
         rulesVersion: '2026.12.13.1',
         updatedAt: '2026-12-13T21:45:00+08:00',
         description: 'Bilibili 搜索净化 - 视频品质及三层健康度评分热更新规则表',
+        changelog: [
+            {
+                version: '2026.12.13.1',
+                date: '2026-12-13',
+                changes: [
+                    '初始化外部热更新规则表（与 v3.1.2 内置 12 维品质及三层打分参数完全一致）'
+                ]
+            }
+        ],
         metrics: {
             durBaseMinutes: 5.0,
             durFactorMin: 0.4,
@@ -3773,10 +3782,31 @@
         const bonuses = mergeNumericRecord(DEFAULT_QUALITY_RULES.bonuses, raw.bonuses);
         const quadrants = mergeNumericRecord(DEFAULT_QUALITY_RULES.quadrants, raw.quadrants);
 
+        let changelog = DEFAULT_QUALITY_RULES.changelog;
+        if (Array.isArray(raw.changelog)) {
+            const validEntries = [];
+            for (let i = 0; i < raw.changelog.length; i++) {
+                const entry = raw.changelog[i];
+                if (!entry || typeof entry !== 'object') continue;
+                const ver = typeof entry.version === 'string' ? entry.version.trim() : '';
+                const date = typeof entry.date === 'string' ? entry.date.trim() : '';
+                const changes = Array.isArray(entry.changes)
+                    ? entry.changes.filter((c) => typeof c === 'string' && c.trim()).map((c) => c.trim())
+                    : [];
+                if (ver && changes.length > 0) {
+                    validEntries.push({ version: ver, date, changes });
+                }
+            }
+            if (validEntries.length > 0) {
+                changelog = validEntries;
+            }
+        }
+
         return {
             schemaVersion: QUALITY_RULES_SCHEMA_VERSION,
             rulesVersion,
             updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : DEFAULT_QUALITY_RULES.updatedAt,
+            changelog,
             metrics,
             tracks: {
                 default: defaultTrack,

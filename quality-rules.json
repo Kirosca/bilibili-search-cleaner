@@ -3,6 +3,15 @@
   "rulesVersion": "2026.12.13.1",
   "updatedAt": "2026-12-13T21:45:00+08:00",
   "description": "Bilibili 搜索净化 - 视频品质及三层健康度评分热更新规则表",
+  "changelog": [
+    {
+      "version": "2026.12.13.1",
+      "date": "2026-12-13",
+      "changes": [
+        "初始化外部热更新规则表（与 v3.1.2 内置 12 维品质及三层打分参数完全一致）"
+      ]
+    }
+  ],
   "metrics": {
     "durBaseMinutes": 5.0,
     "durFactorMin": 0.4,
