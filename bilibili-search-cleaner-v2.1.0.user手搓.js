@@ -823,10 +823,10 @@
             white-space: nowrap;
             overflow: hidden;
             text-overflow: ellipsis;
-            background: rgba(24, 25, 28, 0.88);
-            border: 1px solid rgba(255, 255, 255, 0.12);
-            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24);
-            color: #ffffff;
+            background: rgba(34, 36, 40, 0.92);
+            border: 1px solid rgba(255, 255, 255, 0.16);
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
+            color: #f6f7f8;
             padding: 9px 16px;
             border-radius: 10px;
             font-size: 13px;
@@ -837,6 +837,19 @@
             opacity: 0;
             transform: translate(-50%, 16px);
             transition: opacity 0.22s ease, transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+        }
+        body.dark #bili-cleaner-toast,
+        html.night-mode #bili-cleaner-toast {
+            background: rgba(50, 53, 60, 0.95);
+            border-color: rgba(255, 255, 255, 0.2);
+            box-shadow: 0 10px 28px rgba(0, 0, 0, 0.48);
+        }
+        @media (prefers-color-scheme: dark) {
+            #bili-cleaner-toast {
+                background: rgba(50, 53, 60, 0.95);
+                border-color: rgba(255, 255, 255, 0.2);
+                box-shadow: 0 10px 28px rgba(0, 0, 0, 0.48);
+            }
         }
         #bili-cleaner-toast.show {
             opacity: 1;
