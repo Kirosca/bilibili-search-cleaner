@@ -89,100 +89,122 @@
     let evalRulesMenuId = null;
     let historyProgressMenuId = null;
 
+    const MENU_IDS = {
+        toggleAll: 'bili_cleaner_toggle_all',
+        filterSticky: 'bili_cleaner_filter_sticky',
+        waterfall: 'bili_cleaner_waterfall',
+        syntaxFilter: 'bili_cleaner_syntax_filter',
+        dimmed: 'bili_cleaner_dimmed',
+        evalBadge: 'bili_cleaner_eval_badge',
+        evalMode: 'bili_cleaner_eval_mode',
+        evalScore: 'bili_cleaner_eval_score',
+        evalRulesAuto: 'bili_cleaner_eval_rules_auto',
+        evalRules: 'bili_cleaner_eval_rules',
+        historyProgress: 'bili_cleaner_history_progress'
+    };
+
+    // 优先使用固定 id 原地更新菜单项（Tampermonkey 5+ / Violentmonkey 2.16+），避免后台重注册导致已打开的菜单弹窗内全部开关失效
+    function registerOrUpdateMenuItem(currentId, stableId, label, handler) {
+        if (typeof GM_registerMenuCommand !== 'function') return currentId;
+        if (currentId !== null && currentId !== stableId && typeof GM_unregisterMenuCommand === 'function') {
+            try { GM_unregisterMenuCommand(currentId); } catch (e) {}
+        }
+        try {
+            return GM_registerMenuCommand(label, handler, { id: stableId });
+        } catch (e) {
+            return GM_registerMenuCommand(label, handler);
+        }
+    }
+
+    function unregisterMenuItem(currentId) {
+        if (currentId !== null && typeof GM_unregisterMenuCommand === 'function') {
+            try { GM_unregisterMenuCommand(currentId); } catch (e) {}
+        }
+        return null;
+    }
+
+    // 仅刷新品质规则单条菜单文案（用于后台空闲静默检查完成时，不触碰其余开关）
+    function updateQualityRulesMenuItem() {
+        if (!isEvaluationBadge || typeof GM_registerMenuCommand !== 'function') return;
+        const evalRulesLabel = typeof getQualityRulesActionMenuLabel === 'function'
+            ? `  └─ ${getQualityRulesActionMenuLabel()}`
+            : '  └─ 🔄 更新品质规则 (内置)';
+        evalRulesMenuId = registerOrUpdateMenuItem(evalRulesMenuId, MENU_IDS.evalRules, evalRulesLabel, () => {
+            if (typeof handleQualityRulesMenuClick === 'function') {
+                handleQualityRulesMenuClick();
+            }
+        });
+    }
+
     // 注册与更新油猴菜单命令
+    let lastMenuStructureKey = '';
     function registerMenu() {
         if (typeof GM_registerMenuCommand !== 'function') return;
 
-        // 注销上一轮菜单，防止重复追加
-        if (typeof GM_unregisterMenuCommand === 'function') {
-            if (toggleAllMenuId !== null) {
-                try { GM_unregisterMenuCommand(toggleAllMenuId); } catch (e) {}
-            }
-            if (syntaxFilterMenuId !== null) {
-                try { GM_unregisterMenuCommand(syntaxFilterMenuId); } catch (e) {}
-            }
-            if (filterStickyMenuId !== null) {
-                try { GM_unregisterMenuCommand(filterStickyMenuId); } catch (e) {}
-            }
-            if (dimmedMenuId !== null) {
-                try { GM_unregisterMenuCommand(dimmedMenuId); } catch (e) {}
-                dimmedMenuId = null;
-            }
-            if (waterfallMenuId !== null) {
-                try { GM_unregisterMenuCommand(waterfallMenuId); } catch (e) {}
-            }
-            if (evalBadgeMenuId !== null) {
-                try { GM_unregisterMenuCommand(evalBadgeMenuId); } catch (e) {}
-            }
-            if (evalModeMenuId !== null) {
-                try { GM_unregisterMenuCommand(evalModeMenuId); } catch (e) {}
-                evalModeMenuId = null;
-            }
-            if (evalScoreMenuId !== null) {
-                try { GM_unregisterMenuCommand(evalScoreMenuId); } catch (e) {}
-                evalScoreMenuId = null;
-            }
-            if (evalRulesAutoMenuId !== null) {
-                try { GM_unregisterMenuCommand(evalRulesAutoMenuId); } catch (e) {}
-                evalRulesAutoMenuId = null;
-            }
-            if (evalRulesMenuId !== null) {
-                try { GM_unregisterMenuCommand(evalRulesMenuId); } catch (e) {}
-                evalRulesMenuId = null;
-            }
-            if (historyProgressMenuId !== null) {
-                try { GM_unregisterMenuCommand(historyProgressMenuId); } catch (e) {}
-                historyProgressMenuId = null;
-            }
+        // 仅当级联子菜单显隐结构变化时重建顺序，保证子菜单紧跟父项；其余场景一律按固定 id 原地更新
+        const structureKey = `${isSyntaxFilter ? 1 : 0}:${isEvaluationBadge ? 1 : 0}`;
+        if (lastMenuStructureKey && lastMenuStructureKey !== structureKey) {
+            toggleAllMenuId = unregisterMenuItem(toggleAllMenuId);
+            filterStickyMenuId = unregisterMenuItem(filterStickyMenuId);
+            waterfallMenuId = unregisterMenuItem(waterfallMenuId);
+            syntaxFilterMenuId = unregisterMenuItem(syntaxFilterMenuId);
+            dimmedMenuId = unregisterMenuItem(dimmedMenuId);
+            evalBadgeMenuId = unregisterMenuItem(evalBadgeMenuId);
+            evalModeMenuId = unregisterMenuItem(evalModeMenuId);
+            evalScoreMenuId = unregisterMenuItem(evalScoreMenuId);
+            evalRulesAutoMenuId = unregisterMenuItem(evalRulesAutoMenuId);
+            evalRulesMenuId = unregisterMenuItem(evalRulesMenuId);
+            historyProgressMenuId = unregisterMenuItem(historyProgressMenuId);
         }
+        lastMenuStructureKey = structureKey;
 
         const isAllEnabled = isSyntaxFilter && isFilterSticky && isDimmed && isWaterfall && isEvaluationBadge && isHistoryProgress;
         const isAllDisabled = !isSyntaxFilter && !isFilterSticky && !isDimmed && !isWaterfall && !isEvaluationBadge && !isHistoryProgress;
         const toggleAllStatus = isAllEnabled ? '✅ 已开启' : (isAllDisabled ? '❌ 已关闭' : '🌓 部分开启');
         const toggleAllLabel = `⚡ 一键全开/全关: ${toggleAllStatus}`;
-        toggleAllMenuId = GM_registerMenuCommand(toggleAllLabel, toggleAllFeatures);
+        toggleAllMenuId = registerOrUpdateMenuItem(toggleAllMenuId, MENU_IDS.toggleAll, toggleAllLabel, toggleAllFeatures);
 
         const filterStickyLabel = `⚓ 搜索筛选常驻: ${isFilterSticky ? '✅ 已开启' : '❌ 已关闭'}`;
-        filterStickyMenuId = GM_registerMenuCommand(filterStickyLabel, toggleFilterSticky);
+        filterStickyMenuId = registerOrUpdateMenuItem(filterStickyMenuId, MENU_IDS.filterSticky, filterStickyLabel, toggleFilterSticky);
 
         const waterfallLabel = `🌊 无缝瀑布流: ${isWaterfall ? '✅ 已开启' : '❌ 已关闭'}`;
-        waterfallMenuId = GM_registerMenuCommand(waterfallLabel, toggleWaterfall);
+        waterfallMenuId = registerOrUpdateMenuItem(waterfallMenuId, MENU_IDS.waterfall, waterfallLabel, toggleWaterfall);
 
         const syntaxFilterLabel = `🗝️ 搜索语法过滤 (Alt+Q): ${isSyntaxFilter ? '✅ 已开启' : '❌ 已关闭'}`;
-        syntaxFilterMenuId = GM_registerMenuCommand(syntaxFilterLabel, toggleSyntaxFilter);
+        syntaxFilterMenuId = registerOrUpdateMenuItem(syntaxFilterMenuId, MENU_IDS.syntaxFilter, syntaxFilterLabel, toggleSyntaxFilter);
 
         // 二级级联子菜单：仅在搜索语法过滤开启时展示虚化显示开关
         if (isSyntaxFilter) {
             const dimmedLabel = `  └─ 虚化显示模糊内容: ${isDimmed ? '✅ 已开启' : '❌ 已关闭'}`;
-            dimmedMenuId = GM_registerMenuCommand(dimmedLabel, toggleDimmed);
+            dimmedMenuId = registerOrUpdateMenuItem(dimmedMenuId, MENU_IDS.dimmed, dimmedLabel, toggleDimmed);
+        } else {
+            dimmedMenuId = unregisterMenuItem(dimmedMenuId);
         }
 
         const evalBadgeLabel = `🏷️ 视频品质标签: ${isEvaluationBadge ? '✅ 已开启' : '❌ 已关闭'}`;
-        evalBadgeMenuId = GM_registerMenuCommand(evalBadgeLabel, toggleEvaluationBadge);
+        evalBadgeMenuId = registerOrUpdateMenuItem(evalBadgeMenuId, MENU_IDS.evalBadge, evalBadgeLabel, toggleEvaluationBadge);
 
         // 二级级联子菜单：仅在品质标签开启时展示显示范围、显性评分与规则热更新
         if (isEvaluationBadge) {
             const evalModeLabel = `  ├─ 标签可见范围: ${isEvalFullMode ? '📑 全部展示' : '✨ 仅精选'}`;
-            evalModeMenuId = GM_registerMenuCommand(evalModeLabel, toggleEvalMode);
+            evalModeMenuId = registerOrUpdateMenuItem(evalModeMenuId, MENU_IDS.evalMode, evalModeLabel, toggleEvalMode);
 
             const evalScoreLabel = `  ├─ 封面显性评分: ${isEvalScoreEnabled ? '✅ 已开启' : '❌ 已关闭'}`;
-            evalScoreMenuId = GM_registerMenuCommand(evalScoreLabel, toggleEvalScore);
+            evalScoreMenuId = registerOrUpdateMenuItem(evalScoreMenuId, MENU_IDS.evalScore, evalScoreLabel, toggleEvalScore);
 
             const evalRulesAutoLabel = `  ├─ 规则更新方式: ${isEvalRulesAutoUpdate ? '⏱️ 自动' : '✋ 手动'}`;
-            evalRulesAutoMenuId = GM_registerMenuCommand(evalRulesAutoLabel, toggleEvalRulesAutoUpdate);
+            evalRulesAutoMenuId = registerOrUpdateMenuItem(evalRulesAutoMenuId, MENU_IDS.evalRulesAuto, evalRulesAutoLabel, toggleEvalRulesAutoUpdate);
 
-            const evalRulesLabel = typeof getQualityRulesActionMenuLabel === 'function'
-                ? `  └─ ${getQualityRulesActionMenuLabel()}`
-                : '  └─ 🔄 更新品质规则 (内置)';
-            evalRulesMenuId = GM_registerMenuCommand(evalRulesLabel, () => {
-                if (typeof handleQualityRulesMenuClick === 'function') {
-                    handleQualityRulesMenuClick();
-                }
-            });
+            updateQualityRulesMenuItem();
+        } else {
+            evalModeMenuId = unregisterMenuItem(evalModeMenuId);
+            evalScoreMenuId = unregisterMenuItem(evalScoreMenuId);
+            evalRulesAutoMenuId = unregisterMenuItem(evalRulesAutoMenuId);
+            evalRulesMenuId = unregisterMenuItem(evalRulesMenuId);
         }
 
         const historyProgressLabel = `📺 观看历史进度条: ${isHistoryProgress ? '✅ 已开启' : '❌ 已关闭'}`;
-        historyProgressMenuId = GM_registerMenuCommand(historyProgressLabel, toggleHistoryProgress);
+        historyProgressMenuId = registerOrUpdateMenuItem(historyProgressMenuId, MENU_IDS.historyProgress, historyProgressLabel, toggleHistoryProgress);
     }
 
     // 切换品质规则更新方式（默认自动；手动模式下不主动发起后台规则请求）
@@ -4300,8 +4322,8 @@
                 qualityRulesState.pendingSource = '';
                 qualityRulesState.pendingVersion = '';
             }
-            if (typeof registerMenu === 'function') {
-                registerMenu();
+            if (typeof updateQualityRulesMenuItem === 'function') {
+                updateQualityRulesMenuItem();
             }
             return { applied: true, deferred: true, changed, version: normalized.rulesVersion, source: sourceName };
         }
@@ -4312,8 +4334,8 @@
         qualityRulesState.pendingSource = '';
         qualityRulesState.pendingVersion = '';
 
-        if (typeof registerMenu === 'function') {
-            registerMenu();
+        if (typeof updateQualityRulesMenuItem === 'function') {
+            updateQualityRulesMenuItem();
         }
 
         if (changed && typeof document !== 'undefined') {
