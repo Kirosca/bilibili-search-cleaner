@@ -192,7 +192,7 @@
             const evalScoreLabel = `  ├─ 封面显性评分: ${isEvalScoreEnabled ? '✅ 已开启' : '❌ 已关闭'}`;
             evalScoreMenuId = registerOrUpdateMenuItem(evalScoreMenuId, MENU_IDS.evalScore, evalScoreLabel, toggleEvalScore);
 
-            const evalRulesAutoLabel = `  ├─ 规则更新方式: ${isEvalRulesAutoUpdate ? '🤖 自动' : '👆 手动'}`;
+            const evalRulesAutoLabel = `  ├─ 规则更新方式: ${isEvalRulesAutoUpdate ? '🤖 自动' : '👤 手动'}`;
             evalRulesAutoMenuId = registerOrUpdateMenuItem(evalRulesAutoMenuId, MENU_IDS.evalRulesAuto, evalRulesAutoLabel, toggleEvalRulesAutoUpdate);
 
             updateQualityRulesMenuItem();
@@ -203,7 +203,7 @@
             evalRulesMenuId = unregisterMenuItem(evalRulesMenuId);
         }
 
-        const historyProgressLabel = `📺 观看历史进度条: ${isHistoryProgress ? '✅ 已开启' : '❌ 已关闭'}`;
+        const historyProgressLabel = `🕒 观看历史进度条: ${isHistoryProgress ? '✅ 已开启' : '❌ 已关闭'}`;
         historyProgressMenuId = registerOrUpdateMenuItem(historyProgressMenuId, MENU_IDS.historyProgress, historyProgressLabel, toggleHistoryProgress);
     }
 
@@ -218,7 +218,7 @@
         if (!silent && typeof showCleanerToast === 'function') {
             showCleanerToast(isEvalRulesAutoUpdate
                 ? '🤖 品质规则更新：已设为自动'
-                : '👆 品质规则更新：已设为手动（点击版本号更新）', false, 2200, 'menu:evalRulesAuto');
+                : '👤 品质规则更新：已设为手动（点击版本号更新）', false, 2200, 'menu:evalRulesAuto');
         }
         if (isEvalRulesAutoUpdate && typeof scheduleIdleQualityRulesRefresh === 'function') {
             scheduleIdleQualityRulesRefresh();
@@ -322,11 +322,11 @@
             }
             document.querySelectorAll('.bili-cover-card__progress').forEach(el => el.remove());
             if (!silent && typeof showCleanerToast === 'function') {
-                showCleanerToast('📺 观看历史进度条：已关闭', false, 2200, 'menu:history');
+                showCleanerToast('🕒 观看历史进度条：已关闭', false, 2200, 'menu:history');
             }
         } else {
             if (!silent && typeof showCleanerToast === 'function') {
-                showCleanerToast('📺 观看历史进度条：已开启', false, 2200, 'menu:history');
+                showCleanerToast('🕒 观看历史进度条：已开启', false, 2200, 'menu:history');
             }
             if (typeof startOrResumeHistorySync === 'function') {
                 historyState.abortRequested = false;
@@ -399,7 +399,7 @@
         applyEvalScoreState();
         registerMenu();
         if (!silent && typeof showCleanerToast === 'function') {
-            showCleanerToast(`💯 封面显性评分：${isEvalScoreEnabled ? '已开启' : '已关闭'}`, false, 2200, 'menu:evalScore');
+            showCleanerToast(`📊 封面显性评分：${isEvalScoreEnabled ? '已开启' : '已关闭'}`, false, 2200, 'menu:evalScore');
         }
     }
 
@@ -5382,7 +5382,7 @@
             const mid = await resolveHistoryMid();
             if (!mid) {
                 if (notifyUnlogged && typeof showCleanerToast === 'function') {
-                    showCleanerToast('📺 观看历史进度条：当前未登录 B 站，登录后将自动同步', false, 2200, 'menu:history');
+                    showCleanerToast('🕒 观看历史进度条：当前未登录 B 站，登录后将自动同步', false, 2200, 'menu:history');
                 }
                 return;
             }
