@@ -136,9 +136,39 @@
         }
 
         let webScreenWatcher = null;
+        let webScreenRaf = 0;
+        let webScreenTimeout = null;
+
+        function markPlayerAncestors() {
+            const playerEl = document.getElementById('bilibili-player');
+            if (!playerEl) return false;
+            let cur = playerEl;
+            while (cur && cur !== document.body && cur !== document.documentElement) {
+                cur.classList.add('bili-modal-keep');
+                cur = cur.parentElement;
+            }
+            return true;
+        }
+
+        function stopWebScreenWatcher() {
+            if (webScreenRaf) {
+                cancelAnimationFrame(webScreenRaf);
+                webScreenRaf = 0;
+            }
+            if (webScreenTimeout) {
+                clearTimeout(webScreenTimeout);
+                webScreenTimeout = null;
+            }
+            if (webScreenWatcher) {
+                webScreenWatcher.disconnect();
+                webScreenWatcher = null;
+            }
+        }
+
         function ensureWebFullscreen() {
             const container = document.querySelector('#bilibili-player .bpx-player-container');
             if (!container) return false;
+            markPlayerAncestors();
             document.documentElement.classList.add('bili-modal-player-mounted');
             if (container.getAttribute('data-screen') === 'web') {
                 return true;
@@ -153,22 +183,61 @@
 
         function startWebScreenBootstrap() {
             if (ensureWebFullscreen()) {
+                stopWebScreenWatcher();
                 onBootstrapReady();
                 return;
             }
             if (webScreenWatcher) return;
             webScreenWatcher = new MutationObserver(() => {
-                if (ensureWebFullscreen()) {
-                    if (webScreenWatcher) {
-                        webScreenWatcher.disconnect();
-                        webScreenWatcher = null;
+                if (webScreenRaf) return;
+                webScreenRaf = requestAnimationFrame(() => {
+                    webScreenRaf = 0;
+                    if (ensureWebFullscreen()) {
+                        stopWebScreenWatcher();
+                        onBootstrapReady();
                     }
-                    onBootstrapReady();
-                }
+                });
             });
             if (document.documentElement) {
                 webScreenWatcher.observe(document.documentElement, { childList: true, subtree: true });
+                webScreenTimeout = setTimeout(() => {
+                    stopWebScreenWatcher();
+                }, 15000);
             }
+        }
+
+        function extractInitialStateMeta() {
+            try {
+                const vd = pageWin.__INITIAL_STATE__ && pageWin.__INITIAL_STATE__.videoData;
+                if (!vd || (!vd.aid && !vd.bvid)) return null;
+                const pages = Array.isArray(vd.pages)
+                    ? vd.pages.map((pg, idx) => ({
+                          page: pg.page || idx + 1,
+                          cid: pg.cid || 0,
+                          part: pg.part || ''
+                      }))
+                    : [];
+                return {
+                    aid: vd.aid || 0,
+                    bvid: vd.bvid || activeLoadedVid,
+                    cid: vd.cid || (pages[0] && pages[0].cid) || 0,
+                    title: vd.title || '',
+                    pages,
+                    redirect_url: vd.redirect_url || ''
+                };
+            } catch (e) {
+                return null;
+            }
+        }
+
+        function postVideoMetaToParent(meta, reqId) {
+            if (!meta) return;
+            postToParent({
+                type: 'BILI_MODAL_META',
+                reqId: reqId || 0,
+                vid: meta.bvid || activeLoadedVid,
+                meta
+            });
         }
 
         let bootstrapNotified = false;
@@ -179,6 +248,11 @@
                 window.dispatchEvent(new Event('resize'));
             } catch (e) {}
 
+            const initMeta = extractInitialStateMeta();
+            if (initMeta) {
+                postVideoMetaToParent(initMeta, isPrewarmMode ? 0 : initialReqId);
+            }
+
             if (isPrewarmMode) {
                 document.querySelectorAll('video').forEach(enforceSilentPause);
                 postToParent({
@@ -186,6 +260,9 @@
                     vid: activeLoadedVid
                 });
             } else {
+                if (!initMeta && activeLoadedVid) {
+                    fetchVideoMeta(activeLoadedVid, activeLoadedP, initialReqId).catch(() => {});
+                }
                 waitForStableFrame(initialReqId);
             }
         }
@@ -270,7 +347,7 @@
             checkReady();
         }
 
-        async function fetchVideoMeta(vid, p) {
+        async function fetchVideoMeta(vid, p, reqId) {
             const isAv = /^av(\d+)$/i.test(vid);
             const query = isAv ? `aid=${encodeURIComponent(vid.slice(2))}` : `bvid=${encodeURIComponent(vid)}`;
             const resp = await pageWin.fetch(`https://api.bilibili.com/x/web-interface/view?${query}`, {
@@ -282,15 +359,24 @@
             }
             const d = json.data;
             const pageNum = Math.max(1, Number(p) || 1);
-            const pages = Array.isArray(d.pages) ? d.pages : [];
+            const rawPages = Array.isArray(d.pages) ? d.pages : [];
+            const pages = rawPages.map((pg, idx) => ({
+                page: pg.page || idx + 1,
+                cid: pg.cid || 0,
+                part: pg.part || ''
+            }));
             const pageObj = pages[pageNum - 1] || pages[0];
-            return {
+            const meta = {
                 aid: d.aid,
                 bvid: d.bvid || vid,
                 cid: (pageObj && pageObj.cid) || d.cid,
                 p: pageNum,
-                title: d.title || ''
+                title: d.title || '',
+                pages,
+                redirect_url: d.redirect_url || ''
             };
+            postVideoMetaToParent(meta, reqId);
+            return meta;
         }
 
         function appendReqParam(rawUrl, reqId) {
@@ -357,7 +443,7 @@
                               p: Math.max(1, Number(targetP) || 1),
                               title: title || ''
                           })
-                        : fetchVideoMeta(vid, targetP);
+                        : fetchVideoMeta(vid, targetP, reqId);
 
                 metaPromise
                     .then((meta) => {
@@ -456,6 +542,8 @@
                 /\/x\/web-interface\/archive\/related/i,
                 /\/x\/web-interface\/index\/top\/rcmd/i,
                 /\/x\/web-interface\/wbi\/index\/top\/feed/i,
+                /\/x\/msgfeed\//i,
+                /\/x\/polymer\/web-dynamic\/v1\/feed\/nav/i,
                 /\/x\/ad\//i,
                 /cm\.bilibili\.com/i,
                 /api\.live\.bilibili\.com/i
@@ -509,6 +597,17 @@
                             );
                         }
                         return origFetch.apply(this, arguments);
+                    };
+                }
+            } catch (e) {}
+
+            try {
+                const nav = pageWin.navigator;
+                if (nav && typeof nav.sendBeacon === 'function') {
+                    const origSendBeacon = nav.sendBeacon.bind(nav);
+                    nav.sendBeacon = function (url, data) {
+                        if (shouldBlockUrl(url)) return true;
+                        return origSendBeacon(url, data);
                     };
                 }
             } catch (e) {}
@@ -610,10 +709,10 @@
                     pointer-events: none !important;
                 }
 
-                /* 白名单隔离：隐藏第三方浏览器扩展挂载到 html / body / #app 下的悬浮控件 */
+                /* 白名单隔离：隐藏第三方浏览器扩展挂载到 html / body / #app 下的悬浮控件（使用祖先链 .bili-modal-keep 替代 :has()） */
                 html > :not(head):not(body):not(style):not(script):not(link),
-                body > :not(#app):not(style):not(script):not(link):not(:has(#bilibili-player)),
-                html.bili-modal-player-mounted #app > :not(#bilibili-player):not(:has(#bilibili-player)) {
+                html.bili-modal-player-mounted body > :not(#app):not(style):not(script):not(link):not(.bili-modal-keep),
+                html.bili-modal-player-mounted #app > :not(#bilibili-player):not(.bili-modal-keep) {
                     display: none !important;
                     visibility: hidden !important;
                     opacity: 0 !important;
@@ -727,6 +826,46 @@
         let isExpanded = false;
         let currentReqId = 0;
         let loadingFallbackTimer = null;
+        let idleReclaimTimer = null;
+        const IDLE_RECLAIM_MS = 8 * 60 * 1000;
+
+        // 轻量视频元数据缓存（上限 100 条，消除重复 /x/web-interface/view 请求）
+        const VIDEO_META_CACHE_LIMIT = 100;
+        const videoMetaCache = new Map();
+
+        function getCachedVideoMeta(vid) {
+            if (!vid) return null;
+            const key = String(vid).toLowerCase();
+            if (!videoMetaCache.has(key)) return null;
+            const val = videoMetaCache.get(key);
+            // LRU 刷新
+            videoMetaCache.delete(key);
+            videoMetaCache.set(key, val);
+            return val;
+        }
+
+        function setCachedVideoMeta(vid, meta) {
+            if (!meta) return;
+            const keys = [];
+            if (vid) keys.push(String(vid).toLowerCase());
+            if (meta.bvid) {
+                const bKey = String(meta.bvid).toLowerCase();
+                if (!keys.includes(bKey)) keys.push(bKey);
+            }
+            if (meta.aid) {
+                const aKey = `av${meta.aid}`;
+                if (!keys.includes(aKey)) keys.push(aKey);
+            }
+            keys.forEach((key) => {
+                if (videoMetaCache.has(key)) videoMetaCache.delete(key);
+                videoMetaCache.set(key, meta);
+            });
+            while (videoMetaCache.size > VIDEO_META_CACHE_LIMIT) {
+                const oldestKey = videoMetaCache.keys().next().value;
+                if (oldestKey === undefined) break;
+                videoMetaCache.delete(oldestKey);
+            }
+        }
 
         // 当前弹窗内视频的完整元数据与互动状态
         let currentVideoCtx = {
@@ -763,7 +902,9 @@
                         if (!isEnabled) {
                             closeModal();
                             destroyIframe();
+                            stopCardObserver();
                         } else {
+                            startCardObserver();
                             if (isPrewarmEnabled) schedulePrewarm();
                         }
                         registerMenus();
@@ -799,7 +940,13 @@
             const style = document.createElement('style');
             style.id = 'bili-modal-search-style';
             style.textContent = `
-                /* 演示用：卡片封面底部实时同步进度条 */
+                /* 演示用：卡片封面底部实时同步进度条（静态 CSS 定位避免 getComputedStyle 回流） */
+                .bili-video-card[data-demo-vid] .bili-video-card__image--wrap,
+                .bili-video-card[data-demo-vid] .bili-video-card__cover,
+                .video-list-item[data-demo-vid] .bili-video-card__image--wrap,
+                .video-list-item[data-demo-vid] .bili-video-card__cover {
+                    position: relative;
+                }
                 .bili-demo-progress-track {
                     position: absolute;
                     left: 0;
@@ -1304,43 +1451,37 @@
             modalPartSelect.classList.add('is-visible');
         }
 
-        // 并行拉取视频元信息（aid、分P列表）与当前点赞状态
-        async function hydrateModalVideoInfo(vid, initialP, reqId) {
+        function applyVideoMetaToCtx(meta, initialP) {
+            if (!meta) return;
+            if (meta.aid) currentVideoCtx.aid = meta.aid;
+            if (meta.bvid) currentVideoCtx.bvid = meta.bvid;
+            if (Array.isArray(meta.pages)) {
+                currentVideoCtx.pages = meta.pages;
+                renderPartSelector(currentVideoCtx.pages, Number(initialP) || currentVideoCtx.p || 1);
+            }
+            if (meta.title) {
+                currentVideoCtx.title = meta.title;
+                if (modalTitleEl && (!modalTitleEl.textContent || modalTitleEl.textContent.startsWith('http'))) {
+                    modalTitleEl.textContent = meta.title;
+                    modalTitleEl.title = meta.title;
+                }
+            }
+        }
+
+        // 单次请求 /x/web-interface/archive/relation 同时回显点赞与收藏状态
+        async function hydrateModalRelation(vid, reqId) {
+            if (!getCookie('bili_jct') || !vid) return;
             try {
                 const isAv = /^av(\d+)$/i.test(vid);
                 const query = isAv ? `aid=${encodeURIComponent(vid.slice(2))}` : `bvid=${encodeURIComponent(vid)}`;
-                const [viewResp, likeResp] = await Promise.all([
-                    fetch(`https://api.bilibili.com/x/web-interface/view?${query}`, { credentials: 'include' }),
-                    getCookie('bili_jct')
-                        ? fetch(`https://api.bilibili.com/x/web-interface/archive/has/like?${query}`, {
-                              credentials: 'include'
-                          }).catch(() => null)
-                        : Promise.resolve(null)
-                ]);
-
-                if (reqId !== currentReqId) return;
-
-                const viewJson = await viewResp.json();
-                if (viewJson && viewJson.code === 0 && viewJson.data) {
-                    const d = viewJson.data;
-                    currentVideoCtx.aid = d.aid || 0;
-                    currentVideoCtx.bvid = d.bvid || vid;
-                    currentVideoCtx.pages = Array.isArray(d.pages) ? d.pages : [];
-                    currentVideoCtx.title = d.title || currentVideoCtx.title;
-                    renderPartSelector(currentVideoCtx.pages, Number(initialP) || 1);
-                    if (d.title && modalTitleEl && (!modalTitleEl.textContent || modalTitleEl.textContent.startsWith('http'))) {
-                        modalTitleEl.textContent = d.title;
-                        modalTitleEl.title = d.title;
-                    }
-                }
-
-                if (likeResp) {
-                    const likeJson = await likeResp.json();
-                    if (reqId === currentReqId && likeJson && likeJson.code === 0) {
-                        currentVideoCtx.liked = likeJson.data === 1;
-                        updateActionButtonsUI();
-                    }
-                }
+                const resp = await fetch(`https://api.bilibili.com/x/web-interface/archive/relation?${query}`, {
+                    credentials: 'include'
+                });
+                const json = await resp.json();
+                if (reqId !== currentReqId || !json || json.code !== 0 || !json.data) return;
+                currentVideoCtx.liked = Boolean(json.data.like);
+                currentVideoCtx.faved = Boolean(json.data.favorite);
+                updateActionButtonsUI();
             } catch (e) {}
         }
 
@@ -1581,6 +1722,8 @@
 
         function destroyIframe() {
             clearTimeout(loadingFallbackTimer);
+            clearTimeout(idleReclaimTimer);
+            idleReclaimTimer = null;
             isPrewarmReady = false;
             prewarmStarted = false;
             if (activeIframe) {
@@ -1702,6 +1845,8 @@
 
         function openModal({ vid, p, cleanUrl, embedUrl, title, author, authorUrl, cover, badgeText }) {
             ensureModalDom();
+            clearTimeout(idleReclaimTimer);
+            idleReclaimTimer = null;
             pauseSearchPagePreviews();
             modalFavPopover.classList.remove('is-open');
             if (modalLikeBtn) modalLikeBtn.disabled = false;
@@ -1711,11 +1856,12 @@
             currentCleanUrl = cleanUrl;
 
             const isAvVid = /^av(\d+)$/i.test(vid);
+            const targetPNum = Math.max(1, Number(p) || 1);
             currentVideoCtx = {
                 vid,
                 aid: isAvVid ? Number(vid.slice(2)) || 0 : 0,
                 bvid: isAvVid ? '' : vid,
-                p: Math.max(1, Number(p) || 1),
+                p: targetPNum,
                 pages: [],
                 title: title || '',
                 authorUrl: authorUrl || '',
@@ -1731,6 +1877,21 @@
             renderPartSelector([], 1);
             updateActionButtonsUI();
 
+            const cachedMeta = getCachedVideoMeta(vid);
+            let dispatchAid = 0;
+            let dispatchCid = 0;
+            let dispatchTitle = title || '';
+            if (cachedMeta) {
+                applyVideoMetaToCtx(cachedMeta, targetPNum);
+                dispatchAid = cachedMeta.aid || 0;
+                const pageObj =
+                    Array.isArray(cachedMeta.pages) && cachedMeta.pages.length
+                        ? cachedMeta.pages[targetPNum - 1] || cachedMeta.pages[0]
+                        : null;
+                dispatchCid = (pageObj && pageObj.cid) || cachedMeta.cid || 0;
+                dispatchTitle = cachedMeta.title || dispatchTitle;
+            }
+
             if (modalCoverBgEl) {
                 modalCoverBgEl.style.backgroundImage = cover ? `url("${cover.replace(/"/g, '\\"')}")` : 'none';
             }
@@ -1744,9 +1905,17 @@
             }
             syncToastContainer(true);
 
-            // 并行加载视频流与顶栏元数据（分P + 点赞态 + aid）
-            hydrateModalVideoInfo(vid, p, reqId);
-            dispatchLoadToIframe({ vid, p: p || '', embedUrl, reqId });
+            // 仅拉取点赞/收藏关系；视频元信息复用缓存或由 iframe 单侧回传，消除重复 /view 请求
+            hydrateModalRelation(vid, reqId);
+            dispatchLoadToIframe({
+                vid,
+                p: p || '',
+                aid: dispatchAid,
+                cid: dispatchCid,
+                title: dispatchTitle,
+                embedUrl,
+                reqId
+            });
         }
 
         function closeModal() {
@@ -1768,6 +1937,14 @@
             modalBackdrop.classList.add('is-prewarming');
             document.documentElement.style.overflow = prevHtmlOverflow;
             currentCleanUrl = '';
+
+            clearTimeout(idleReclaimTimer);
+            idleReclaimTimer = setTimeout(() => {
+                idleReclaimTimer = null;
+                if (!modalBackdrop || !modalBackdrop.open) {
+                    destroyIframe();
+                }
+            }, IDLE_RECLAIM_MS);
         }
 
         let toastTimer = null;
@@ -1920,11 +2097,6 @@
                 card.querySelectorAll('.bili-demo-progress-track').forEach((el) => el.remove());
             }
 
-            const coverWrap = card.querySelector('.bili-video-card__image--wrap, .bili-video-card__cover');
-            if (coverWrap && getComputedStyle(coverWrap).position === 'static') {
-                coverWrap.style.position = 'relative';
-            }
-
             const cached = localProgressMap.get(parsedVid);
             if (cached) {
                 renderCardProgressBar(parsed.vid, cached.currentTime, cached.duration);
@@ -1936,20 +2108,63 @@
             document.querySelectorAll('.bili-video-card, .video-list-item').forEach(tagCardForProgress);
         }
 
+        const pendingCards = new Set();
         let scanRaf = 0;
-        function scheduleCardScan() {
-            if (scanRaf) return;
+
+        function collectCardsFromNode(node) {
+            if (!node || node.nodeType !== 1) return;
+            if (node === modalBackdrop || (modalBackdrop && modalBackdrop.contains(node))) return;
+            if (node.classList && node.classList.contains('bili-demo-progress-track')) return;
+            if (node.matches && node.matches('.bili-video-card, .video-list-item')) {
+                pendingCards.add(node);
+                return;
+            }
+            if (node.closest) {
+                const parentCard = node.closest('.bili-video-card, .video-list-item');
+                if (parentCard) {
+                    pendingCards.add(parentCard);
+                    return;
+                }
+            }
+            if (node.querySelectorAll) {
+                node.querySelectorAll('.bili-video-card, .video-list-item').forEach((c) => pendingCards.add(c));
+            }
+        }
+
+        function schedulePendingCardsFlush() {
+            if (scanRaf || !pendingCards.size) return;
             scanRaf = requestAnimationFrame(() => {
                 scanRaf = 0;
-                scanCardsForProgress();
+                if (!pendingCards.size) return;
+                injectSearchStyles();
+                const batch = Array.from(pendingCards);
+                pendingCards.clear();
+                batch.forEach(tagCardForProgress);
             });
         }
 
-        const cardObserver = new MutationObserver(() => {
-            if (isEnabled) scheduleCardScan();
+        const cardObserver = new MutationObserver((mutations) => {
+            if (!isEnabled) return;
+            for (let i = 0; i < mutations.length; i++) {
+                const added = mutations[i].addedNodes;
+                for (let j = 0; j < added.length; j++) {
+                    collectCardsFromNode(added[j]);
+                }
+            }
+            if (pendingCards.size) schedulePendingCardsFlush();
         });
 
+        function stopCardObserver() {
+            cardObserver.disconnect();
+            pendingCards.clear();
+            if (scanRaf) {
+                cancelAnimationFrame(scanRaf);
+                scanRaf = 0;
+            }
+        }
+
         function startCardObserver() {
+            if (!isEnabled) return;
             scanCardsForProgress();
             if (document.body) {
                 cardObserver.observe(document.body, { childList: true, subtree: true });
@@ -2017,6 +2232,13 @@
             if (!activeIframe || e.source !== activeIframe.contentWindow) return;
             if (e.data.type === 'BILI_MODAL_PREWARM_READY') {
                 isPrewarmReady = true;
+            } else if (e.data.type === 'BILI_MODAL_META') {
+                if (e.data.meta) {
+                    setCachedVideoMeta(e.data.vid || e.data.meta.bvid, e.data.meta);
+                    if (e.data.reqId && e.data.reqId === currentReqId) {
+                        applyVideoMetaToCtx(e.data.meta, currentVideoCtx.p);
+                    }
+                }
             } else if (e.data.type === 'BILI_MODAL_FRAME_READY') {
                 isPrewarmReady = true;
                 if (e.data.reqId === currentReqId) {
