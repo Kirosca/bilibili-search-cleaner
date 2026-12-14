@@ -123,6 +123,7 @@
         let activeLoadedP = new URLSearchParams(location.search).get('p') || '';
         let activePendingReqId = Number(new URLSearchParams(location.search).get(REQ_QUERY_KEY) || '0') || 0;
         let preloadingKey = '';
+        let awaitingPreloadFirstFrame = false;
         let preloadCheckTimer = null;
         let promotedPreloadReqId = 0;
         let promotedPreloadStartSec = 0;
@@ -140,6 +141,7 @@
                 preloadCheckTimer = null;
             }
             preloadingKey = '';
+            awaitingPreloadFirstFrame = false;
             promotedPreloadReqId = 0;
             promotedPreloadStartSec = 0;
             promotedPreloadEmbedUrl = '';
@@ -160,6 +162,13 @@
             const target = e.target;
             if (!target || target.tagName !== 'VIDEO') return;
             if (isPrewarmMode || isPausedByModal) {
+                // 悬停预载首帧期间：在第一帧解码出来（readyState>=2 && videoWidth>0）之前只静音不 pause，避免掐断 MSE/DASH 首片拉流
+                if (isPrewarmMode && awaitingPreloadFirstFrame && (target.readyState < 2 || target.videoWidth === 0)) {
+                    try {
+                        target.muted = true;
+                    } catch (err) {}
+                    return;
+                }
                 enforceSilentPause(target);
                 return;
             }
@@ -430,9 +439,12 @@
                 settled = true;
                 cleanup();
 
-                try {
-                    window.dispatchEvent(new Event('resize'));
-                } catch (e) {}
+                // 仅在冷启动（!requireFirstFrame）时触发一次 resize 对齐网页全屏；热切时弹窗尺寸未变，跳过重型 resize 避免卡顿 300~500ms
+                if (!requireFirstFrame) {
+                    try {
+                        window.dispatchEvent(new Event('resize'));
+                    } catch (e) {}
+                }
 
                 requestAnimationFrame(() => {
                     requestAnimationFrame(() => {
@@ -477,7 +489,8 @@
                         needRestoreMute = true;
                         video.muted = true;
                     }
-                    if (video.paused && video.readyState >= 2) {
+                    // 切流前曾暂停过旧 video，这里保持静音主动触发 play() 以驱动 MSE/DASH 立即拉流解码，避免卡满 2.8s 超时
+                    if (video.paused) {
                         video.play().catch(() => {});
                     }
                 }
@@ -651,12 +664,24 @@
                     applyPendingStartTime(startTimeSec);
                 }
                 const video = document.querySelector('#bilibili-player video');
+                const alreadyHasFrame = Boolean(video && video.readyState >= 2 && video.videoWidth > 0 && ensureWebFullscreen());
                 if (video) {
                     isWaitingForReveal = false;
                     video.muted = savedMutedBeforePause !== null ? savedMutedBeforePause : false;
                     needRestoreMute = false;
                     savedMutedBeforePause = null;
                     video.play().catch(() => {});
+                }
+                if (alreadyHasFrame) {
+                    const rawTitle = (document.title || '').replace(/_哔哩哔哩_bilibili$/i, '').trim();
+                    postToParent({
+                        type: 'BILI_MODAL_FRAME_READY',
+                        reqId,
+                        reason: 'instant',
+                        title: rawTitle,
+                        vid: activeLoadedVid
+                    });
+                    return;
                 }
                 waitForStableFrame(reqId, true);
                 return;
@@ -669,16 +694,16 @@
             const biliPlayer = pageWin.player;
             if (biliPlayer && typeof biliPlayer.reload === 'function' && vid) {
                 const resolvedBvid = bvid && /^BV/i.test(bvid) ? bvid : /^BV/i.test(vid) ? vid : '';
-                const metaPromise =
-                    aid && cid
-                        ? Promise.resolve({
-                              aid,
-                              bvid: resolvedBvid,
-                              cid,
-                              p: Math.max(1, Number(targetP) || 1),
-                              title: title || ''
-                          })
-                        : fetchVideoMeta(vid, targetP, reqId);
+                const hasInlineCid = Boolean(aid && cid);
+                const metaPromise = hasInlineCid
+                    ? Promise.resolve({
+                          aid,
+                          bvid: resolvedBvid,
+                          cid,
+                          p: Math.max(1, Number(targetP) || 1),
+                          title: title || ''
+                      })
+                    : fetchVideoMeta(vid, targetP, reqId);
 
                 metaPromise
                     .then((meta) => {
@@ -796,6 +821,7 @@
             activeLoadedVid = '';
             activeLoadedP = '';
             preloadingKey = targetKey;
+            awaitingPreloadFirstFrame = true;
 
             const reloadOpts = { aid: Number(aid), cid: Number(cid), p: targetPNum };
             if (resolvedBvid) reloadOpts.bvid = resolvedBvid;
@@ -838,9 +864,16 @@
                         }
                         waitForStableFrame(reqToPromote, true);
                     } else {
-                        // 纯后台静默预载完成：强制静音停在首帧，等真正解码出第一帧后通知父页可直接零遮罩瞬开
-                        const notifyPreloadReady = () => {
+                        // 纯后台静默预载：先保持静音并驱动拉流直到真正解码出第一帧，再暂停归零并通知父页零遮罩瞬开
+                        const notifyPreloadReady = (el) => {
                             if (preloadToken !== activeGateToken) return;
+                            awaitingPreloadFirstFrame = false;
+                            if (el) {
+                                enforceSilentPause(el);
+                                try {
+                                    if (el.currentTime > 0.2) el.currentTime = 0;
+                                } catch (err) {}
+                            }
                             postToParent({
                                 type: 'BILI_MODAL_PRELOAD_READY',
                                 vid: pathVid,
@@ -848,25 +881,23 @@
                                 p: targetPNum > 1 ? String(targetPNum) : ''
                             });
                         };
-                        document.querySelectorAll('video').forEach((el) => {
-                            enforceSilentPause(el);
-                            try {
-                                if (el.currentTime > 0.2) el.currentTime = 0;
-                            } catch (err) {}
-                        });
                         const targetV = document.querySelector('#bilibili-player video');
                         if (targetV && targetV.readyState >= 2 && targetV.videoWidth > 0) {
-                            notifyPreloadReady();
+                            notifyPreloadReady(targetV);
                         } else if (targetV) {
+                            // 保持静音并允许播放一小瞬以驱动 DASH 首片拉取，一旦首帧上屏立刻暂停
+                            awaitingPreloadFirstFrame = true;
+                            try {
+                                targetV.muted = true;
+                                if (targetV.paused) targetV.play().catch(() => {});
+                            } catch (err) {}
                             const onFirstFrame = () => {
                                 targetV.removeEventListener('loadeddata', onFirstFrame);
                                 targetV.removeEventListener('canplay', onFirstFrame);
                                 if (preloadToken !== activeGateToken) return;
-                                enforceSilentPause(targetV);
-                                try {
-                                    if (targetV.currentTime > 0.2) targetV.currentTime = 0;
-                                } catch (err) {}
-                                if (targetV.videoWidth > 0) notifyPreloadReady();
+                                if (targetV.videoWidth > 0) {
+                                    notifyPreloadReady(targetV);
+                                }
                             };
                             targetV.addEventListener('loadeddata', onFirstFrame, { once: true });
                             targetV.addEventListener('canplay', onFirstFrame, { once: true });
