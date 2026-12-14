@@ -1059,9 +1059,9 @@
         const STORE_KEY_PREWARM = 'bili_demo_modal_prewarm';
         const STORE_KEY_EXPANDED = 'bili_demo_modal_expanded';
         const STORE_KEY_WINDOW_SCALE = 'bili_demo_modal_scale';
-        const DEFAULT_WINDOW_SCALE = 82;
+        const DEFAULT_WINDOW_SCALE = 80;
         const MIN_WINDOW_SCALE = 50;
-        const MAX_WINDOW_SCALE = 96;
+        const MAX_WINDOW_SCALE = 92;
 
         // 跨 Tampermonkey 沙箱安全派发标准 CustomEvent（兼容 Chrome / Edge / Firefox Xray）
         function emitBridgeEvent(eventName, payload) {
@@ -1281,8 +1281,9 @@
                     padding: 0;
                 }
                 #bili-modal-dialog {
-                    --bili-modal-h: clamp(340px, calc(var(--bili-modal-scale, 82) * 1vh), 94vh);
-                    width: min(calc((var(--bili-modal-h) - 40px) * 16 / 9), calc(var(--bili-modal-scale, 82) * 1vw), 96vw);
+                    --bili-modal-h: clamp(340px, calc(var(--bili-modal-scale, 80) * 1vh), 92vh);
+                    position: relative;
+                    width: min(calc((var(--bili-modal-h) - 40px) * 16 / 9), calc(var(--bili-modal-scale, 80) * 1vw), 92vw);
                     height: var(--bili-modal-h);
                     background: #141518;
                     border-radius: 12px;
@@ -1295,12 +1296,70 @@
                 }
                 #bili-modal-dialog.is-resizing {
                     transition: none !important;
+                    user-select: none;
+                }
+                #bili-modal-dialog.is-resizing #bili-modal-iframe-wrap {
+                    pointer-events: none;
                 }
                 #bili-modal-dialog.is-expanded {
                     width: 100%;
                     height: 100%;
                     border-radius: 0;
                     border: none;
+                }
+                #bili-modal-resize-handle {
+                    position: absolute;
+                    right: 0;
+                    bottom: 0;
+                    width: 14px;
+                    height: 14px;
+                    cursor: nwse-resize;
+                    z-index: 40;
+                    touch-action: none;
+                    opacity: 0.28;
+                    transition: opacity 0.15s ease;
+                }
+                #bili-modal-resize-handle::after {
+                    content: '';
+                    position: absolute;
+                    right: 3px;
+                    bottom: 3px;
+                    width: 7px;
+                    height: 7px;
+                    border-right: 2px solid rgba(255, 255, 255, 0.72);
+                    border-bottom: 2px solid rgba(255, 255, 255, 0.72);
+                    border-bottom-right-radius: 3px;
+                    transition: border-color 0.15s ease;
+                }
+                #bili-modal-resize-handle:hover,
+                #bili-modal-dialog.is-resizing #bili-modal-resize-handle {
+                    opacity: 0.95;
+                }
+                #bili-modal-resize-handle:hover::after,
+                #bili-modal-dialog.is-resizing #bili-modal-resize-handle::after {
+                    border-color: #00aeec;
+                }
+                #bili-modal-dialog.is-expanded #bili-modal-resize-handle {
+                    display: none;
+                }
+                #bili-modal-resize-badge {
+                    position: absolute;
+                    right: 18px;
+                    bottom: 18px;
+                    z-index: 41;
+                    padding: 3px 8px;
+                    border-radius: 6px;
+                    background: rgba(20, 21, 24, 0.88);
+                    border: 1px solid rgba(255, 255, 255, 0.16);
+                    color: #e3e5e7;
+                    font-size: 12px;
+                    font-variant-numeric: tabular-nums;
+                    pointer-events: none;
+                    opacity: 0;
+                    transition: opacity 0.15s ease;
+                }
+                #bili-modal-dialog.is-resizing #bili-modal-resize-badge {
+                    opacity: 1;
                 }
                 #bili-modal-header {
                     height: 40px;
@@ -1482,37 +1541,6 @@
                     padding: 0 6px;
                     justify-content: center;
                     font-size: 12px;
-                }
-                .bili-modal-size-bar {
-                    display: flex;
-                    align-items: center;
-                    gap: 10px;
-                    border-top: 1px solid rgba(255, 255, 255, 0.1);
-                    padding-top: 8px;
-                }
-                .bili-modal-size-label {
-                    font-size: 12px;
-                    color: #9ba0aa;
-                    white-space: nowrap;
-                }
-                #bili-modal-size-slider {
-                    flex: 1;
-                    height: 4px;
-                    accent-color: #00aeec;
-                    cursor: pointer;
-                    margin: 0;
-                }
-                #bili-modal-size-val {
-                    min-width: 36px;
-                    text-align: right;
-                    font-size: 12px;
-                    font-variant-numeric: tabular-nums;
-                    color: #e3e5e7;
-                    cursor: pointer;
-                    user-select: none;
-                }
-                #bili-modal-size-val:hover {
-                    color: #4dc9ff;
                 }
                 #bili-modal-fav-popover,
                 #bili-modal-coin-popover {
@@ -1731,7 +1759,7 @@
                             <select id="bili-modal-part-select" title="快捷切换分P"></select>
                         </div>
                         <div class="bili-modal-actions">
-                            <button type="button" class="bili-modal-btn bili-modal-btn-icon" id="bili-modal-more-btn" title="更多（互动与窗口尺寸）">⋯</button>
+                            <button type="button" class="bili-modal-btn bili-modal-btn-icon" id="bili-modal-more-btn" title="互动（点赞 / 投币 / 收藏 / 稍后再看）">⋯</button>
                             <button type="button" class="bili-modal-btn bili-modal-btn-icon" id="bili-modal-expand" title="切换铺满 / 自定义尺寸">⛶</button>
                             <button type="button" class="bili-modal-btn bili-modal-btn-icon bili-modal-btn-primary" id="bili-modal-open-origin" title="在新标签页打开完整详情页（含评论与简介）">↗</button>
                             <button type="button" class="bili-modal-btn bili-modal-btn-icon bili-modal-btn-close" id="bili-modal-close" title="关闭弹窗 (Esc)">✕</button>
@@ -1744,11 +1772,6 @@
                                 </div>
                                 <div id="bili-modal-coin-popover"></div>
                                 <div id="bili-modal-fav-popover"></div>
-                                <div class="bili-modal-size-bar">
-                                    <span class="bili-modal-size-label">窗口尺寸</span>
-                                    <input type="range" id="bili-modal-size-slider" min="${MIN_WINDOW_SCALE}" max="${MAX_WINDOW_SCALE}" step="1" value="${windowScale}" title="拖动调节弹窗大小（双击复位默认 ${DEFAULT_WINDOW_SCALE}%）">
-                                    <span id="bili-modal-size-val" title="点击复位默认 ${DEFAULT_WINDOW_SCALE}%">${windowScale}%</span>
-                                </div>
                             </div>
                         </div>
                     </div>
@@ -1763,6 +1786,8 @@
                         </div>
                         <div id="bili-modal-iframe-wrap"></div>
                     </div>
+                    <div id="bili-modal-resize-handle" title="拖动调节窗口大小（双击复位默认 ${DEFAULT_WINDOW_SCALE}%）"></div>
+                    <div id="bili-modal-resize-badge">${windowScale}%</div>
                 </div>
             `;
             document.body.appendChild(modalBackdrop);
@@ -1788,8 +1813,8 @@
             modalCoverBgEl = modalBackdrop.querySelector('#bili-modal-cover-bg');
             modalIframeWrap = modalBackdrop.querySelector('#bili-modal-iframe-wrap');
 
-            const modalSizeSlider = modalBackdrop.querySelector('#bili-modal-size-slider');
-            const modalSizeValEl = modalBackdrop.querySelector('#bili-modal-size-val');
+            const modalResizeHandle = modalBackdrop.querySelector('#bili-modal-resize-handle');
+            const modalResizeBadge = modalBackdrop.querySelector('#bili-modal-resize-badge');
             let resizeNotifyFallbackTimer = null;
 
             function notifyIframeResize() {
@@ -1805,9 +1830,8 @@
                 modalBackdrop.classList.toggle('is-expanded', isExpanded);
                 modalDialog.classList.toggle('is-expanded', isExpanded);
                 modalExpandBtn.textContent = isExpanded ? '🗗' : '⛶';
-                modalExpandBtn.title = isExpanded ? `还原窗口 (${windowScale}%)` : '铺满窗口';
-                if (modalSizeSlider) modalSizeSlider.value = String(windowScale);
-                if (modalSizeValEl) modalSizeValEl.textContent = isExpanded ? '铺满' : `${windowScale}%`;
+                modalExpandBtn.title = isExpanded ? `还原窗口 (${Math.round(windowScale)}%)` : '铺满窗口';
+                if (modalResizeBadge) modalResizeBadge.textContent = `${Math.round(windowScale)}%`;
                 if (triggerResizeNotify) {
                     clearTimeout(resizeNotifyFallbackTimer);
                     resizeNotifyFallbackTimer = setTimeout(notifyIframeResize, 240);
@@ -1875,70 +1899,66 @@
                 applyModalSizeState(true);
             });
 
-            function pinActionsPopoverDuringDrag() {
-                if (!modalActionsPopover || modalActionsPopover.dataset.pinned === '1') return;
-                const rect = modalActionsPopover.getBoundingClientRect();
-                if (!rect.width || !rect.height) return;
-                modalActionsPopover.style.position = 'fixed';
-                modalActionsPopover.style.left = `${rect.left}px`;
-                modalActionsPopover.style.top = `${rect.top}px`;
-                modalActionsPopover.style.right = 'auto';
-                modalActionsPopover.style.width = `${rect.width}px`;
-                modalActionsPopover.dataset.pinned = '1';
-            }
+            if (modalResizeHandle) {
+                let activePointerId = null;
+                let cornerOffsetX = 0;
+                let cornerOffsetY = 0;
 
-            function unpinActionsPopover() {
-                if (!modalActionsPopover || modalActionsPopover.dataset.pinned !== '1') return;
-                modalActionsPopover.style.position = '';
-                modalActionsPopover.style.left = '';
-                modalActionsPopover.style.top = '';
-                modalActionsPopover.style.right = '';
-                modalActionsPopover.style.width = '';
-                delete modalActionsPopover.dataset.pinned;
-            }
+                const onResizePointerMove = (e) => {
+                    if (activePointerId === null || e.pointerId !== activePointerId) return;
+                    const vw = window.innerWidth || 1;
+                    const vh = window.innerHeight || 1;
+                    const targetRight = e.clientX + cornerOffsetX;
+                    const targetBottom = e.clientY + cornerOffsetY;
+                    const desiredW = Math.max(480, (targetRight - vw / 2) * 2);
+                    const desiredH = Math.max(340, (targetBottom - vh / 2) * 2);
+                    const scaleFromH = (desiredH / vh) * 100;
+                    const scaleFromW = (((desiredW * 9) / 16 + 40) / vh) * 100;
+                    const rawScale = (scaleFromH + scaleFromW) / 2;
+                    windowScale = Math.min(MAX_WINDOW_SCALE, Math.max(MIN_WINDOW_SCALE, Math.round(rawScale * 2) / 2));
+                    applyModalSizeState(false);
+                };
 
-            if (modalSizeSlider) {
-                const finishSliderResize = () => {
-                    window.removeEventListener('pointerup', finishSliderResize);
-                    window.removeEventListener('pointercancel', finishSliderResize);
-                    unpinActionsPopover();
+                const finishCornerResize = (e) => {
+                    if (activePointerId === null) return;
+                    if (e && e.pointerId !== undefined && e.pointerId !== activePointerId) return;
+                    try {
+                        if (modalResizeHandle.hasPointerCapture(activePointerId)) {
+                            modalResizeHandle.releasePointerCapture(activePointerId);
+                        }
+                    } catch (err) {}
+                    activePointerId = null;
+                    window.removeEventListener('pointermove', onResizePointerMove);
+                    window.removeEventListener('pointerup', finishCornerResize);
+                    window.removeEventListener('pointercancel', finishCornerResize);
                     modalDialog.classList.remove('is-resizing');
+                    windowScale = Math.round(windowScale);
                     GM_setValue(STORE_KEY_WINDOW_SCALE, windowScale);
+                    applyModalSizeState(false);
                     clearTimeout(resizeNotifyFallbackTimer);
                     notifyIframeResize();
                 };
-                modalSizeSlider.addEventListener('pointerdown', () => {
-                    pinActionsPopoverDuringDrag();
-                    window.addEventListener('pointerup', finishSliderResize, { once: true });
-                    window.addEventListener('pointercancel', finishSliderResize, { once: true });
-                });
-                modalSizeSlider.addEventListener('input', () => {
-                    pinActionsPopoverDuringDrag();
-                    const nextVal = Number(modalSizeSlider.value);
-                    if (!Number.isFinite(nextVal)) return;
-                    windowScale = Math.min(MAX_WINDOW_SCALE, Math.max(MIN_WINDOW_SCALE, Math.round(nextVal)));
-                    if (isExpanded) {
-                        isExpanded = false;
-                        GM_setValue(STORE_KEY_EXPANDED, false);
-                    }
-                    modalDialog.classList.add('is-resizing');
-                    applyModalSizeState(false);
-                });
-                modalSizeSlider.addEventListener('change', finishSliderResize);
-                modalSizeSlider.addEventListener('dblclick', () => {
-                    unpinActionsPopover();
-                    windowScale = DEFAULT_WINDOW_SCALE;
-                    isExpanded = false;
-                    GM_setValue(STORE_KEY_WINDOW_SCALE, windowScale);
-                    GM_setValue(STORE_KEY_EXPANDED, false);
-                    modalDialog.classList.remove('is-resizing');
-                    applyModalSizeState(true);
-                });
-            }
 
-            if (modalSizeValEl) {
-                modalSizeValEl.addEventListener('click', () => {
-                    unpinActionsPopover();
+                modalResizeHandle.addEventListener('pointerdown', (e) => {
+                    if (e.button !== 0 || isExpanded) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const rect = modalDialog.getBoundingClientRect();
+                    cornerOffsetX = rect.right - e.clientX;
+                    cornerOffsetY = rect.bottom - e.clientY;
+                    activePointerId = e.pointerId;
+                    try {
+                        modalResizeHandle.setPointerCapture(e.pointerId);
+                    } catch (err) {}
+                    modalDialog.classList.add('is-resizing');
+                    window.addEventListener('pointermove', onResizePointerMove);
+                    window.addEventListener('pointerup', finishCornerResize);
+                    window.addEventListener('pointercancel', finishCornerResize);
+                });
+
+                modalResizeHandle.addEventListener('dblclick', (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
                     windowScale = DEFAULT_WINDOW_SCALE;
                     isExpanded = false;
                     GM_setValue(STORE_KEY_WINDOW_SCALE, windowScale);
@@ -2035,12 +2055,6 @@
             }
             if (modalActionsPopover && modalActionsPopover.classList.contains('is-open')) {
                 modalActionsPopover.classList.remove('is-open');
-                modalActionsPopover.style.position = '';
-                modalActionsPopover.style.left = '';
-                modalActionsPopover.style.top = '';
-                modalActionsPopover.style.right = '';
-                modalActionsPopover.style.width = '';
-                delete modalActionsPopover.dataset.pinned;
                 closed = true;
             }
             if (modalMoreBtn) modalMoreBtn.classList.remove('is-active');
