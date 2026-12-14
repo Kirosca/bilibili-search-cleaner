@@ -122,6 +122,28 @@
         let activeLoadedVid = extractVidFromPath(location.pathname);
         let activeLoadedP = new URLSearchParams(location.search).get('p') || '';
         let activePendingReqId = Number(new URLSearchParams(location.search).get(REQ_QUERY_KEY) || '0') || 0;
+        let preloadingKey = '';
+        let preloadCheckTimer = null;
+        let promotedPreloadReqId = 0;
+        let promotedPreloadStartSec = 0;
+        let promotedPreloadEmbedUrl = '';
+
+        function makeVideoKey(v, pVal) {
+            const normV = String(v || '').toLowerCase();
+            const normP = String(pVal || '') === '1' ? '' : String(pVal || '');
+            return normV ? `${normV}#${normP}` : '';
+        }
+
+        function clearActivePreload() {
+            if (preloadCheckTimer) {
+                clearInterval(preloadCheckTimer);
+                preloadCheckTimer = null;
+            }
+            preloadingKey = '';
+            promotedPreloadReqId = 0;
+            promotedPreloadStartSec = 0;
+            promotedPreloadEmbedUrl = '';
+        }
 
         installNetworkBlocker();
         injectPurePlayerCss();
@@ -592,17 +614,32 @@
             }
             needRestoreMute = true;
 
+            const targetP = String(p || '');
+            const currentNormP = activeLoadedP === '1' ? '' : activeLoadedP;
+            const targetNormP = targetP === '1' ? '' : targetP;
+            const targetKey = makeVideoKey(vid, targetP);
+            const targetEmbedUrl = appendReqParam(embedUrl, reqId);
+
+            // 若后台悬停预载正在为同一视频拉流，直接无缝扶正为前台播放（不重复调用 player.reload 打断已加载进度）
+            if (preloadingKey && targetKey && preloadingKey === targetKey && preloadCheckTimer) {
+                isPrewarmMode = false;
+                isPausedByModal = false;
+                isWaitingForReveal = true;
+                needRestoreMute = true;
+                promotedPreloadReqId = reqId;
+                promotedPreloadStartSec = startTimeSec;
+                promotedPreloadEmbedUrl = targetEmbedUrl;
+                return;
+            }
+
+            clearActivePreload();
+
             isPrewarmMode = false;
             isPausedByModal = false;
             isWaitingForReveal = true;
             const switchToken = ++activeGateToken;
-            const targetEmbedUrl = appendReqParam(embedUrl, reqId);
 
-            const targetP = String(p || '');
-            const currentNormP = activeLoadedP === '1' ? '' : activeLoadedP;
-            const targetNormP = targetP === '1' ? '' : targetP;
-
-            // 命中同一视频同一分P：直接恢复播放（若携带新的空降时间戳则执行跳转）
+            // 命中同一视频同一分P（含悬停已预载好首帧的视频）：直接恢复音量并播放，实现 <50ms 瞬开
             if (
                 activeLoadedVid &&
                 vid &&
@@ -718,7 +755,108 @@
             fallbackNavigate(targetEmbedUrl);
         }
 
+        // 后台悬停静默预载首帧（弹窗关闭且常驻播放器就绪时触发：静音暂停 + 拦截心跳上报不污染历史）
+        function handlePreloadVideo({ vid, bvid, p, aid, cid, title }) {
+            if (!isPausedByModal && !isPrewarmMode) return;
+            if (!vid || !aid || !cid) return;
+            const biliPlayer = pageWin.player;
+            if (!biliPlayer || typeof biliPlayer.reload !== 'function') return;
+
+            const targetP = String(p || '');
+            const targetKey = makeVideoKey(vid, targetP);
+            const currentKey = makeVideoKey(activeLoadedVid, activeLoadedP);
+            if (!targetKey || targetKey === currentKey || targetKey === preloadingKey) return;
+
+            const currentVideoEl = document.querySelector('#bilibili-player video');
+            if (!isPrewarmMode && savedMutedBeforePause === null && currentVideoEl) {
+                savedMutedBeforePause = Boolean(currentVideoEl.muted);
+            }
+
+            clearActivePreload();
+            isPrewarmMode = true;
+            isPausedByModal = true;
+            isWaitingForReveal = true;
+            needRestoreMute = true;
+
+            const preloadToken = ++activeGateToken;
+            const oldVideo = document.querySelector('#bilibili-player video');
+            const prevVideoSrc = oldVideo ? oldVideo.currentSrc || oldVideo.src || '' : '';
+            document.querySelectorAll('video').forEach(enforceSilentPause);
+
+            const resolvedBvid = bvid && /^BV/i.test(bvid) ? bvid : /^BV/i.test(vid) ? vid : '';
+            const pathVid = resolvedBvid || (aid ? `av${aid}` : vid);
+            const targetPNum = Math.max(1, Number(targetP) || 1);
+            try {
+                const nextPath = targetPNum > 1 ? `/video/${pathVid}/?p=${targetPNum}` : `/video/${pathVid}/`;
+                history.replaceState(null, '', nextPath);
+                if (title) document.title = `${title}_哔哩哔哩_bilibili`;
+            } catch (e) {}
+
+            activeLoadedVid = '';
+            activeLoadedP = '';
+            preloadingKey = targetKey;
+
+            const reloadOpts = { aid: Number(aid), cid: Number(cid), p: targetPNum };
+            if (resolvedBvid) reloadOpts.bvid = resolvedBvid;
+            try {
+                biliPlayer.reload(reloadOpts);
+            } catch (e) {
+                clearActivePreload();
+                return;
+            }
+
+            const waitStart = Date.now();
+            preloadCheckTimer = setInterval(() => {
+                if (preloadToken !== activeGateToken) {
+                    clearActivePreload();
+                    return;
+                }
+                let manifestCid = 0;
+                if (typeof biliPlayer.getManifest === 'function') {
+                    try {
+                        const manifest = biliPlayer.getManifest();
+                        manifestCid = manifest && manifest.cid ? Number(manifest.cid) : 0;
+                    } catch (e) {}
+                }
+                const cidMatched = Boolean(manifestCid && Number(cid) && manifestCid === Number(cid));
+                const v = document.querySelector('#bilibili-player video');
+                const curSrc = v ? v.currentSrc || v.src || '' : '';
+                const swapped = Boolean(
+                    cidMatched || (v && ((v !== oldVideo && curSrc) || (curSrc && curSrc !== prevVideoSrc)))
+                );
+                if (swapped) {
+                    const reqToPromote = promotedPreloadReqId;
+                    const startSecToPromote = promotedPreloadStartSec;
+                    clearActivePreload();
+                    activeLoadedVid = pathVid;
+                    activeLoadedP = targetPNum > 1 ? String(targetPNum) : '';
+                    if (reqToPromote) {
+                        // 预载途中用户点击了该卡片：直接无缝出画播放
+                        if (startSecToPromote > 0) {
+                            applyPendingStartTime(startSecToPromote);
+                        }
+                        waitForStableFrame(reqToPromote);
+                    } else {
+                        // 纯后台静默预载完成：强制静音停在首帧，等待点击瞬开
+                        document.querySelectorAll('video').forEach((el) => {
+                            enforceSilentPause(el);
+                            try {
+                                if (el.currentTime > 0.2) el.currentTime = 0;
+                            } catch (err) {}
+                        });
+                    }
+                } else if (Date.now() - waitStart >= 2500) {
+                    const fallbackUrl = promotedPreloadEmbedUrl;
+                    clearActivePreload();
+                    if (fallbackUrl) {
+                        fallbackNavigate(fallbackUrl);
+                    }
+                }
+            }, 60);
+        }
+
         function handlePauseModal() {
+            clearActivePreload();
             reportCurrentProgress(true);
             if (!isPrewarmMode && savedMutedBeforePause === null) {
                 const video = document.querySelector('#bilibili-player video');
@@ -767,6 +905,8 @@
             if (e.origin !== SEARCH_ORIGIN || !e.data || typeof e.data !== 'object') return;
             if (e.data.type === 'BILI_MODAL_LOAD_VIDEO') {
                 handleLoadVideo(e.data);
+            } else if (e.data.type === 'BILI_MODAL_PRELOAD_VIDEO') {
+                handlePreloadVideo(e.data);
             } else if (e.data.type === 'BILI_MODAL_ACTIVATE_PREWARM') {
                 handleActivatePrewarm(e.data);
             } else if (e.data.type === 'BILI_MODAL_RESIZE') {
@@ -1126,6 +1266,7 @@
         let savedScrollY = 0;
         let currentReqId = 0;
         let lastEscPopoverCloseAt = 0;
+        let loadingHotDelayTimer = null;
         let loadingSlowTimer = null;
         let loadingFallbackTimer = null;
         let idleReclaimTimer = null;
@@ -1671,6 +1812,11 @@
                     align-items: center;
                     gap: 12px;
                     text-shadow: 0 2px 10px rgba(0, 0, 0, 0.7);
+                    opacity: 1;
+                    transition: opacity 0.16s ease;
+                }
+                #bili-modal-loading.is-hot-switch .bili-modal-loading-fg {
+                    opacity: 0;
                 }
                 .bili-modal-spinner {
                     width: 32px;
@@ -2059,7 +2205,7 @@
                 embedObj.searchParams.set(MODAL_QUERY_KEY, MODAL_QUERY_VAL);
 
                 const reqId = ++currentReqId;
-                showLoadingOverlay(reqId);
+                showLoadingOverlay(reqId, Boolean(activeIframe && isPrewarmReady));
                 dispatchLoadToIframe({
                     vid: currentVideoCtx.bvid,
                     p: String(nextP),
@@ -2165,6 +2311,53 @@
                     modalAuthorEl.href = currentVideoCtx.authorUrl;
                     modalAuthorEl.title = authorName ? `访问 UP 主空间：${authorName}` : '访问 UP 主空间';
                 }
+            }
+        }
+
+        // 悬停卡片轻量预拉取 /view 元数据（返回缓存对象，供点击秒切或后台静默预载首帧复用）
+        async function prefetchVideoMeta(vid) {
+            if (!vid) return null;
+            const cacheKey = String(vid).toLowerCase();
+            const existing = getCachedVideoMeta(cacheKey);
+            if (existing) return existing;
+            let promise = inflightViewMap.get(cacheKey);
+            if (!promise) {
+                const isAv = /^av(\d+)$/i.test(vid);
+                const query = isAv ? `aid=${encodeURIComponent(vid.slice(2))}` : `bvid=${encodeURIComponent(vid)}`;
+                promise = fetch(`https://api.bilibili.com/x/web-interface/view?${query}`, {
+                    credentials: 'include'
+                })
+                    .then((r) => r.json())
+                    .finally(() => {
+                        inflightViewMap.delete(cacheKey);
+                    });
+                inflightViewMap.set(cacheKey, promise);
+            }
+            try {
+                const json = await promise;
+                if (!json || json.code !== 0 || !json.data) return null;
+                const d = json.data;
+                const pages = Array.isArray(d.pages)
+                    ? d.pages.map((pg, idx) => ({
+                          page: pg.page || idx + 1,
+                          cid: pg.cid || 0,
+                          part: pg.part || ''
+                      }))
+                    : [];
+                const meta = {
+                    aid: d.aid || 0,
+                    bvid: d.bvid || (isAvVidString(vid) ? '' : vid),
+                    cid: d.cid || (pages[0] && pages[0].cid) || 0,
+                    title: d.title || '',
+                    ownerMid: (d.owner && d.owner.mid) || 0,
+                    ownerName: (d.owner && d.owner.name) || '',
+                    pages,
+                    redirect_url: d.redirect_url || ''
+                };
+                setCachedVideoMeta(vid, meta);
+                return meta;
+            } catch (e) {
+                return null;
             }
         }
 
@@ -2646,8 +2839,10 @@
         }
 
         function clearLoadingTimers() {
+            clearTimeout(loadingHotDelayTimer);
             clearTimeout(loadingSlowTimer);
             clearTimeout(loadingFallbackTimer);
+            loadingHotDelayTimer = null;
             loadingSlowTimer = null;
             loadingFallbackTimer = null;
         }
@@ -2783,21 +2978,37 @@
             if (!modalLoadingEl) return;
             clearLoadingTimers();
             fallbackRedirectUrl = redirectUrl || '';
-            modalLoadingEl.classList.remove('is-hidden', 'is-slow');
+            modalLoadingEl.classList.remove('is-hidden', 'is-slow', 'is-hot-switch');
             modalLoadingEl.classList.add('is-error');
             if (modalLoadingTextEl) {
                 modalLoadingTextEl.textContent = message || '播放器加载超时或视频已失效，请前往原页查看';
             }
         }
 
-        function showLoadingOverlay(reqId) {
+        function showLoadingOverlay(reqId, isHotSwitch) {
             if (!modalLoadingEl) return;
             fallbackRedirectUrl = '';
-            modalLoadingEl.classList.remove('is-error', 'is-slow', 'is-hidden');
-            if (modalLoadingTextEl) {
+            clearLoadingTimers();
+            modalLoadingEl.classList.remove('is-error', 'is-slow', 'is-hidden', 'is-hot-switch');
+            if (isHotSwitch) {
+                // 常驻播放器热切：先用纯模糊封面无缝过渡，超过 350ms 仍未出画再淡入提示，避免误显“正在加载播放器”
+                modalLoadingEl.classList.add('is-hot-switch');
+                if (modalLoadingTextEl) {
+                    modalLoadingTextEl.textContent = '正在加载视频...';
+                }
+                loadingHotDelayTimer = setTimeout(() => {
+                    if (
+                        modalLoadingEl &&
+                        currentReqId === reqId &&
+                        !modalLoadingEl.classList.contains('is-hidden') &&
+                        !modalLoadingEl.classList.contains('is-error')
+                    ) {
+                        modalLoadingEl.classList.remove('is-hot-switch');
+                    }
+                }, 350);
+            } else if (modalLoadingTextEl) {
                 modalLoadingTextEl.textContent = '正在加载 B 站原版播放器...';
             }
-            clearLoadingTimers();
             // 首次冷启动可能需 5~10 秒：5 秒时给出温和提示与可选跳转按钮（不误报超时），15 秒仍无响应才报超时
             loadingSlowTimer = setTimeout(() => {
                 if (
@@ -2806,9 +3017,12 @@
                     !modalLoadingEl.classList.contains('is-hidden') &&
                     !modalLoadingEl.classList.contains('is-error')
                 ) {
+                    modalLoadingEl.classList.remove('is-hot-switch');
                     modalLoadingEl.classList.add('is-slow');
                     if (modalLoadingTextEl) {
-                        modalLoadingTextEl.textContent = '首次加载较慢，仍在努力加载中...';
+                        modalLoadingTextEl.textContent = isHotSwitch
+                            ? '切换较慢，仍在努力加载中...'
+                            : '首次加载较慢，仍在努力加载中...';
                     }
                 }
             }, 5000);
@@ -2951,10 +3165,11 @@
                 dispatchTitle = cachedMeta.title || dispatchTitle;
             }
 
+            const isColdBoot = !activeIframe || !isPrewarmReady;
             if (modalCoverBgEl) {
                 modalCoverBgEl.style.backgroundImage = cover ? `url("${cover.replace(/"/g, '\\"')}")` : 'none';
             }
-            showLoadingOverlay(reqId);
+            showLoadingOverlay(reqId, !isColdBoot);
 
             if (!modalBackdrop.open) {
                 savedScrollX = window.scrollX || document.documentElement.scrollLeft || 0;
@@ -2974,7 +3189,6 @@
             }
 
             // 冷启动且未命中缓存时，父页并行拉取 1 次 /view（100ms 内回显顶栏分P与收藏 aid）；热切流则由单侧按需复用
-            const isColdBoot = !activeIframe || !isPrewarmReady;
             if (!cachedMeta && isColdBoot) {
                 hydrateColdStartMeta(vid, targetPNum, reqId);
             }
@@ -3175,12 +3389,16 @@
             return { title, author, authorUrl, cover };
         }
 
-        // 悬停意图预热（Hover-Intent 280ms）：未创建常驻实例前，鼠标在视频卡片停留满 280ms 即静默预热该卡片，兼顾零闲置内存与首开提速
+        // 悬停意图预热（Hover-Intent）：
+        // 1) 未创建常驻实例前：停留满 280ms 静默预热播放器实例；
+        // 2) 已有常驻实例后：停留满 250ms 静默预拉取元数据并让后台播放器预载视频首帧（静音暂停+拦截历史心跳），点击 <50ms 瞬开
         const HOVER_INTENT_MS = 280;
+        const HOVER_STREAM_PRELOAD_MS = 250;
         document.addEventListener(
             'pointerover',
             (e) => {
-                if (!isEnabled || activeIframe || prewarmStarted) return;
+                if (!isEnabled) return;
+                if (modalBackdrop && modalBackdrop.open) return;
                 if (!e.target || !e.target.closest) return;
                 if (modalBackdrop && modalBackdrop.contains(e.target)) return;
                 const card = e.target.closest('.bili-video-card, .video-list-item');
@@ -3199,12 +3417,44 @@
 
                 clearHoverPrewarmTimer();
                 hoverCandidateCard = card;
-                ensurePreconnectHints();
-                hoverPrewarmTimer = setTimeout(() => {
-                    hoverPrewarmTimer = null;
-                    if (!isEnabled || activeIframe || prewarmStarted) return;
-                    startPrewarmWithParsed(parsed);
-                }, HOVER_INTENT_MS);
+                if (!activeIframe && !prewarmStarted) {
+                    ensurePreconnectHints();
+                    hoverPrewarmTimer = setTimeout(() => {
+                        hoverPrewarmTimer = null;
+                        if (!isEnabled || activeIframe || prewarmStarted) return;
+                        startPrewarmWithParsed(parsed);
+                    }, HOVER_INTENT_MS);
+                } else if (activeIframe && isPrewarmReady) {
+                    hoverPrewarmTimer = setTimeout(async () => {
+                        hoverPrewarmTimer = null;
+                        if (!isEnabled || !activeIframe || !isPrewarmReady || (modalBackdrop && modalBackdrop.open)) return;
+                        const meta = await prefetchVideoMeta(parsed.vid);
+                        if (!meta || !meta.aid || !meta.cid) return;
+                        if (meta.redirect_url && /\/(bangumi|cheese)\//i.test(meta.redirect_url)) return;
+                        if (!isEnabled || !activeIframe || !isPrewarmReady || (modalBackdrop && modalBackdrop.open)) return;
+                        if (hoverCandidateCard !== card) return;
+                        const targetPNum = Math.max(1, Number(parsed.p) || 1);
+                        const pageObj =
+                            Array.isArray(meta.pages) && meta.pages.length
+                                ? meta.pages[targetPNum - 1] || meta.pages[0]
+                                : null;
+                        const targetCid = (pageObj && pageObj.cid) || meta.cid;
+                        try {
+                            activeIframe.contentWindow.postMessage(
+                                {
+                                    type: 'BILI_MODAL_PRELOAD_VIDEO',
+                                    vid: parsed.vid,
+                                    bvid: meta.bvid || '',
+                                    p: parsed.p || '',
+                                    aid: meta.aid,
+                                    cid: targetCid,
+                                    title: meta.title || ''
+                                },
+                                VIDEO_ORIGIN
+                            );
+                        } catch (err) {}
+                    }, HOVER_STREAM_PRELOAD_MS);
+                }
             },
             { passive: true }
         );
