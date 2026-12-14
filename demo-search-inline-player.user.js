@@ -1627,7 +1627,7 @@
                         </div>
                         <div class="bili-modal-actions">
                             <button type="button" class="bili-modal-btn" id="bili-modal-like" title="点赞 / 取消点赞">👍 <span class="bili-btn-label">点赞</span></button>
-                            <button type="button" class="bili-modal-btn" id="bili-modal-coin" title="给视频投币">🪙 <span class="bili-btn-label">投币</span></button>
+                            <button type="button" class="bili-modal-btn" id="bili-modal-coin" title="给视频投币">💰 <span class="bili-btn-label">投币</span></button>
                             <button type="button" class="bili-modal-btn" id="bili-modal-fav" title="选择收藏夹收藏">⭐ <span class="bili-btn-label">收藏</span></button>
                             <button type="button" class="bili-modal-btn" id="bili-modal-toview" title="加入 / 移除稍后再看">🕒 <span class="bili-btn-label">稍后再看</span></button>
                             <span class="bili-modal-divider"></span>
@@ -1839,8 +1839,8 @@
                 modalCoinBtn.classList.toggle('is-active', c > 0);
                 modalCoinBtn.innerHTML =
                     c > 0
-                        ? `🪙 <span class="bili-btn-label">已投(${c})</span>`
-                        : '🪙 <span class="bili-btn-label">投币</span>';
+                        ? `💰 <span class="bili-btn-label">已投(${c})</span>`
+                        : '💰 <span class="bili-btn-label">投币</span>';
             }
 
             modalFavBtn.classList.toggle('is-active-pink', Boolean(currentVideoCtx.faved));
@@ -2126,7 +2126,7 @@
             }
             const alreadyCoins = Number(currentVideoCtx.coins) || 0;
             if (alreadyCoins >= 2) {
-                showToast('🪙 本视频你已投满 2 枚硬币');
+                showToast('💰 本视频你已投满 2 枚硬币');
                 return;
             }
             const snap = {
@@ -2144,8 +2144,8 @@
             modalCoinPopover.innerHTML = `
                 <div class="bili-fav-pop-title">选择投币数量${alreadyCoins > 0 ? `（已投 ${alreadyCoins} 枚）` : ''}</div>
                 <div class="bili-coin-choices">
-                    <button type="button" class="bili-coin-choice-btn" data-multiply="1">🪙 1 币</button>
-                    <button type="button" class="bili-coin-choice-btn" data-multiply="2" ${canTwo ? '' : 'disabled'}>🪙🪙 2 币</button>
+                    <button type="button" class="bili-coin-choice-btn" data-multiply="1">💰 1 币</button>
+                    <button type="button" class="bili-coin-choice-btn" data-multiply="2" ${canTwo ? '' : 'disabled'}>💰💰 2 币</button>
                 </div>
                 <label class="bili-coin-like-row">
                     <input type="checkbox" id="bili-coin-also-like" ${currentVideoCtx.liked ? '' : 'checked'}>
@@ -2187,7 +2187,7 @@
                             updateActionButtonsUI();
                             modalCoinPopover.classList.remove('is-open');
                             showToast(
-                                `🪙 投币成功（+${multiply}）${selectLike && ! ( alreadyCoins > 0 ) ? '，已同时点赞' : ''}`
+                                `💰 投币成功（+${multiply}）${selectLike && ! ( alreadyCoins > 0 ) ? '，已同时点赞' : ''}`
                             );
                             emitBridgeEvent(INLINE_PLAYER_EVENTS.ACTION, {
                                 vid: currentVideoCtx.vid,
