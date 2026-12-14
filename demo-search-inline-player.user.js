@@ -418,8 +418,8 @@
         }
         window.addEventListener('load', startWebScreenBootstrap, { once: true });
 
-        // 双条件分层门控：网页全屏生效 + 播放器控制栏与 video 容器挂载即经两帧 rAF 撤遮罩（露出原生小电视加载态，无需死等首帧解码，零跳宽且体感提速 0.8~1.5s）
-        function waitForStableFrame(reqId) {
+        // 分层门控：冷启动在网页全屏+控制栏挂载即撤遮罩；热切流额外等待第一帧解码完成（readyState>=2 && videoWidth>0），彻底消除中间黑屏
+        function waitForStableFrame(reqId, requireFirstFrame) {
             const myToken = ++activeGateToken;
             let settled = false;
             const startAt = Date.now();
@@ -482,7 +482,8 @@
                     }
                 }
 
-                const shellOk = Boolean(video && ctrlEl);
+                const frameOk = !requireFirstFrame || Boolean(video && video.readyState >= 2 && video.videoWidth > 0);
+                const shellOk = Boolean(video && ctrlEl && frameOk);
                 if (webOk && shellOk) {
                     finish('stable');
                     return;
@@ -657,7 +658,7 @@
                     savedMutedBeforePause = null;
                     video.play().catch(() => {});
                 }
-                waitForStableFrame(reqId);
+                waitForStableFrame(reqId, true);
                 return;
             }
 
@@ -733,7 +734,7 @@
                                 if (startTimeSec > 0) {
                                     applyPendingStartTime(startTimeSec);
                                 }
-                                waitForStableFrame(reqId);
+                                waitForStableFrame(reqId, true);
                             } else if (Date.now() - waitStart >= 2500) {
                                 clearInterval(srcCheckTimer);
                                 fallbackNavigate(targetEmbedUrl);
@@ -835,7 +836,7 @@
                         if (startSecToPromote > 0) {
                             applyPendingStartTime(startSecToPromote);
                         }
-                        waitForStableFrame(reqToPromote);
+                        waitForStableFrame(reqToPromote, true);
                     } else {
                         // 纯后台静默预载完成：强制静音停在首帧，等真正解码出第一帧后通知父页可直接零遮罩瞬开
                         const notifyPreloadReady = () => {
@@ -1293,7 +1294,6 @@
         let savedScrollY = 0;
         let currentReqId = 0;
         let lastEscPopoverCloseAt = 0;
-        let loadingHotDelayTimer = null;
         let loadingSlowTimer = null;
         let loadingFallbackTimer = null;
         let idleReclaimTimer = null;
@@ -1839,11 +1839,6 @@
                     align-items: center;
                     gap: 12px;
                     text-shadow: 0 2px 10px rgba(0, 0, 0, 0.7);
-                    opacity: 1;
-                    transition: opacity 0.16s ease;
-                }
-                #bili-modal-loading.is-hot-switch .bili-modal-loading-fg {
-                    opacity: 0;
                 }
                 .bili-modal-spinner {
                     width: 32px;
@@ -2866,10 +2861,8 @@
         }
 
         function clearLoadingTimers() {
-            clearTimeout(loadingHotDelayTimer);
             clearTimeout(loadingSlowTimer);
             clearTimeout(loadingFallbackTimer);
-            loadingHotDelayTimer = null;
             loadingSlowTimer = null;
             loadingFallbackTimer = null;
         }
@@ -3006,7 +2999,7 @@
             if (!modalLoadingEl) return;
             clearLoadingTimers();
             fallbackRedirectUrl = redirectUrl || '';
-            modalLoadingEl.classList.remove('is-hidden', 'is-slow', 'is-hot-switch');
+            modalLoadingEl.classList.remove('is-hidden', 'is-slow');
             modalLoadingEl.classList.add('is-error');
             if (modalLoadingTextEl) {
                 modalLoadingTextEl.textContent = message || '播放器加载超时或视频已失效，请前往原页查看';
@@ -3017,25 +3010,9 @@
             if (!modalLoadingEl) return;
             fallbackRedirectUrl = '';
             clearLoadingTimers();
-            modalLoadingEl.classList.remove('is-error', 'is-slow', 'is-hidden', 'is-hot-switch');
-            if (isHotSwitch) {
-                // 常驻播放器热切：先用纯模糊封面无缝过渡，超过 350ms 仍未出画再淡入提示，避免误显“正在加载播放器”
-                modalLoadingEl.classList.add('is-hot-switch');
-                if (modalLoadingTextEl) {
-                    modalLoadingTextEl.textContent = '正在加载视频...';
-                }
-                loadingHotDelayTimer = setTimeout(() => {
-                    if (
-                        modalLoadingEl &&
-                        currentReqId === reqId &&
-                        !modalLoadingEl.classList.contains('is-hidden') &&
-                        !modalLoadingEl.classList.contains('is-error')
-                    ) {
-                        modalLoadingEl.classList.remove('is-hot-switch');
-                    }
-                }, 350);
-            } else if (modalLoadingTextEl) {
-                modalLoadingTextEl.textContent = '正在加载 B 站原版播放器...';
+            modalLoadingEl.classList.remove('is-error', 'is-slow', 'is-hidden');
+            if (modalLoadingTextEl) {
+                modalLoadingTextEl.textContent = isHotSwitch ? '正在加载视频...' : '正在加载 B 站原版播放器...';
             }
             // 首次冷启动可能需 5~10 秒：5 秒时给出温和提示与可选跳转按钮（不误报超时），15 秒仍无响应才报超时
             loadingSlowTimer = setTimeout(() => {
@@ -3045,7 +3022,6 @@
                     !modalLoadingEl.classList.contains('is-hidden') &&
                     !modalLoadingEl.classList.contains('is-error')
                 ) {
-                    modalLoadingEl.classList.remove('is-hot-switch');
                     modalLoadingEl.classList.add('is-slow');
                     if (modalLoadingTextEl) {
                         modalLoadingTextEl.textContent = isHotSwitch
@@ -3203,7 +3179,7 @@
                 clearLoadingTimers();
                 fallbackRedirectUrl = '';
                 if (modalLoadingEl) {
-                    modalLoadingEl.classList.remove('is-error', 'is-slow', 'is-hot-switch');
+                    modalLoadingEl.classList.remove('is-error', 'is-slow');
                     modalLoadingEl.classList.add('is-hidden');
                 }
             } else {
