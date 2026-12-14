@@ -944,6 +944,7 @@
         let savedScrollY = 0;
         let currentReqId = 0;
         let lastEscPopoverCloseAt = 0;
+        let loadingSlowTimer = null;
         let loadingFallbackTimer = null;
         let idleReclaimTimer = null;
         const IDLE_RECLAIM_MS = 8 * 60 * 1000;
@@ -1393,6 +1394,7 @@
                     border-color: #00aeec;
                     color: #fff;
                 }
+                #bili-modal-loading.is-slow #bili-modal-loading-fallback-btn,
                 #bili-modal-loading.is-error #bili-modal-loading-fallback-btn {
                     display: inline-flex;
                 }
@@ -1955,8 +1957,15 @@
             }
         }
 
-        function destroyIframe() {
+        function clearLoadingTimers() {
+            clearTimeout(loadingSlowTimer);
             clearTimeout(loadingFallbackTimer);
+            loadingSlowTimer = null;
+            loadingFallbackTimer = null;
+        }
+
+        function destroyIframe() {
+            clearLoadingTimers();
             clearTimeout(idleReclaimTimer);
             idleReclaimTimer = null;
             stopPrewarmObserver();
@@ -2042,9 +2051,9 @@
 
         function showLoadingError(message, redirectUrl) {
             if (!modalLoadingEl) return;
-            clearTimeout(loadingFallbackTimer);
+            clearLoadingTimers();
             fallbackRedirectUrl = redirectUrl || '';
-            modalLoadingEl.classList.remove('is-hidden');
+            modalLoadingEl.classList.remove('is-hidden', 'is-slow');
             modalLoadingEl.classList.add('is-error');
             if (modalLoadingTextEl) {
                 modalLoadingTextEl.textContent = message || '播放器加载超时或视频已失效，请前往原页查看';
@@ -2054,17 +2063,30 @@
         function showLoadingOverlay(reqId) {
             if (!modalLoadingEl) return;
             fallbackRedirectUrl = '';
-            modalLoadingEl.classList.remove('is-error');
-            modalLoadingEl.classList.remove('is-hidden');
+            modalLoadingEl.classList.remove('is-error', 'is-slow', 'is-hidden');
             if (modalLoadingTextEl) {
                 modalLoadingTextEl.textContent = '正在加载 B 站原版播放器...';
             }
-            clearTimeout(loadingFallbackTimer);
+            clearLoadingTimers();
+            // 首次冷启动可能需 5~10 秒：5 秒时给出温和提示与可选跳转按钮（不误报超时），15 秒仍无响应才报超时
+            loadingSlowTimer = setTimeout(() => {
+                if (
+                    modalLoadingEl &&
+                    currentReqId === reqId &&
+                    !modalLoadingEl.classList.contains('is-hidden') &&
+                    !modalLoadingEl.classList.contains('is-error')
+                ) {
+                    modalLoadingEl.classList.add('is-slow');
+                    if (modalLoadingTextEl) {
+                        modalLoadingTextEl.textContent = '首次加载较慢，仍在努力加载中...';
+                    }
+                }
+            }, 5000);
             loadingFallbackTimer = setTimeout(() => {
                 if (modalLoadingEl && currentReqId === reqId && !modalLoadingEl.classList.contains('is-hidden')) {
                     showLoadingError('播放器加载超时或该视频不支持内嵌播放，请前往原页查看');
                 }
-            }, 6500);
+            }, 15000);
         }
 
         function buildEmbedUrlWithReq(embedUrl, reqId) {
@@ -2206,7 +2228,7 @@
 
         function closeModal() {
             if (!modalBackdrop || !modalBackdrop.open) return;
-            clearTimeout(loadingFallbackTimer);
+            clearLoadingTimers();
             currentReqId++;
             modalFavPopover.classList.remove('is-open');
             favListLoadingReqId = 0;
@@ -2421,9 +2443,9 @@
             } else if (e.data.type === 'BILI_MODAL_FRAME_READY') {
                 isPrewarmReady = true;
                 if (e.data.reqId === currentReqId) {
-                    clearTimeout(loadingFallbackTimer);
+                    clearLoadingTimers();
                     if (modalLoadingEl) {
-                        modalLoadingEl.classList.remove('is-error');
+                        modalLoadingEl.classList.remove('is-error', 'is-slow');
                         modalLoadingEl.classList.add('is-hidden');
                     }
                     if (e.data.title && modalTitleEl && (!modalTitleEl.textContent || modalTitleEl.textContent.startsWith('http'))) {
