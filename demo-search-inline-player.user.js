@@ -2,7 +2,7 @@
 // @name         Bilibili 搜索页弹窗原版播放器 Demo (方案A)
 // @namespace    http://tampermonkey.net/
 // @version      0.3.0
-// @description  在 B 站搜索页左键点击视频卡片直接原地弹窗播放（常驻保活 iframe + player.reload 无刷新切流、快捷分P、一键点赞/收藏/稍后再看、观看进度实时回写）；中键/Ctrl+点击仍新标签打开原页。
+// @description  在 B 站搜索页左键点击视频卡片直接原地弹窗播放（常驻保活 iframe + player.reload 无刷新切流、快捷分P、一键点赞/收藏/稍后再看）；中键/Ctrl+点击仍新标签打开原页。
 // @author       Kirosca
 // @match        *://search.bilibili.com/*
 // @match        *://www.bilibili.com/video/*
@@ -887,13 +887,12 @@
     }
 
     // -------------------------------------------------------------------------
-    // 搜索页：直接接管左键点击 + 顶栏轻信息/分P/轻互动 + 进度回写演示 + 可选后台预热
+    // 搜索页：直接接管左键点击 + 顶栏轻信息/分P/轻互动 + 可选后台预热
     // -------------------------------------------------------------------------
     function initSearchModalMode() {
         const STORE_KEY_ENABLED = 'bili_demo_modal_player_enabled';
         const STORE_KEY_PREWARM = 'bili_demo_modal_prewarm';
         const STORE_KEY_EXPANDED = 'bili_demo_modal_expanded';
-        const SESSION_PROGRESS_KEY = '__bili_demo_local_progress_v1__';
 
         let isEnabled = GM_getValue(STORE_KEY_ENABLED, true);
         let isPrewarmEnabled = GM_getValue(STORE_KEY_PREWARM, false);
@@ -980,42 +979,11 @@
             p: 1,
             pages: [],
             title: '',
+            currentTime: 0,
             liked: false,
             faved: false,
             inToview: false
         };
-
-        // 演示用本地进度缓存（vid lowercase -> { currentTime, duration, pct }，持久化至 sessionStorage）
-        const localProgressMap = new Map();
-        try {
-            const rawSaved = sessionStorage.getItem(SESSION_PROGRESS_KEY);
-            if (rawSaved) {
-                const parsedObj = JSON.parse(rawSaved);
-                if (parsedObj && typeof parsedObj === 'object') {
-                    Object.keys(parsedObj).forEach((k) => {
-                        const v = parsedObj[k];
-                        if (v && v.duration > 0 && v.currentTime > 0) {
-                            localProgressMap.set(k.toLowerCase(), v);
-                        }
-                    });
-                }
-            }
-        } catch (e) {}
-
-        function persistLocalProgressMap() {
-            try {
-                while (localProgressMap.size > 200) {
-                    const oldest = localProgressMap.keys().next().value;
-                    if (oldest === undefined) break;
-                    localProgressMap.delete(oldest);
-                }
-                const obj = {};
-                localProgressMap.forEach((v, k) => {
-                    obj[k] = v;
-                });
-                sessionStorage.setItem(SESSION_PROGRESS_KEY, JSON.stringify(obj));
-            } catch (e) {}
-        }
 
         function clearMenus() {
             while (menuIds.length) {
@@ -1036,9 +1004,7 @@
                         if (!isEnabled) {
                             closeModal();
                             destroyIframe();
-                            stopCardObserver();
                         } else {
-                            startCardObserver();
                             if (isPrewarmEnabled) schedulePrewarm();
                         }
                         registerMenus();
@@ -1074,30 +1040,6 @@
             const style = document.createElement('style');
             style.id = 'bili-modal-search-style';
             style.textContent = `
-                /* 演示用：卡片封面底部实时同步进度条（静态 CSS 定位避免 getComputedStyle 回流） */
-                .bili-video-card[data-demo-vid] .bili-video-card__image--wrap,
-                .bili-video-card[data-demo-vid] .bili-video-card__cover,
-                .video-list-item[data-demo-vid] .bili-video-card__image--wrap,
-                .video-list-item[data-demo-vid] .bili-video-card__cover {
-                    position: relative;
-                }
-                .bili-demo-progress-track {
-                    position: absolute;
-                    left: 0;
-                    right: 0;
-                    bottom: 0;
-                    height: 3px;
-                    background: rgba(0, 0, 0, 0.45);
-                    z-index: 11;
-                    pointer-events: none;
-                    overflow: hidden;
-                }
-                .bili-demo-progress-fill {
-                    height: 100%;
-                    background: linear-gradient(90deg, #fb7299, #ff9ab5);
-                    transition: width 0.25s ease;
-                }
-
                 dialog#bili-modal-backdrop {
                     position: fixed;
                     inset: 0;
@@ -1569,9 +1511,7 @@
 
             function buildOriginUrlWithProgress(baseUrl) {
                 if (!baseUrl) return '';
-                const key = (currentVideoCtx.bvid || currentVideoCtx.vid || '').toLowerCase();
-                const savedProg = key && (currentVideoCtx.p || 1) === 1 ? localProgressMap.get(key) : null;
-                const sec = Math.floor(currentVideoCtx.currentTime || (savedProg && savedProg.currentTime) || 0);
+                const sec = Math.floor(currentVideoCtx.currentTime || 0);
                 if (sec < 5) return baseUrl;
                 try {
                     const u = new URL(baseUrl, VIDEO_ORIGIN);
@@ -2365,156 +2305,6 @@
             return { title, author, authorUrl, cover, badgeText };
         }
 
-        // 实时刷新对应视频卡片底部的演示观看进度条
-        function renderCardProgressBar(vid, currentTime, duration) {
-            if (!vid || !duration || duration <= 0) return;
-            const pct = Math.min(100, Math.max(2, Math.round((currentTime / duration) * 100)));
-            const key = vid.toLowerCase();
-            localProgressMap.set(key, { currentTime, duration, pct });
-            persistLocalProgressMap();
-
-            const cards = document.querySelectorAll(`.bili-video-card[data-demo-vid="${key}"], .video-list-item[data-demo-vid="${key}"]`);
-            cards.forEach((card) => {
-                const coverWrap = card.querySelector('.bili-video-card__image--wrap, .bili-video-card__cover');
-                if (!coverWrap) return;
-                let track = coverWrap.querySelector('.bili-demo-progress-track');
-                if (!track) {
-                    track = document.createElement('div');
-                    track.className = 'bili-demo-progress-track';
-                    track.innerHTML = '<div class="bili-demo-progress-fill"></div>';
-                    coverWrap.appendChild(track);
-                }
-                const fill = track.querySelector('.bili-demo-progress-fill');
-                if (fill) fill.style.width = `${pct}%`;
-                track.title = `演示同步进度：已看 ${pct}%`;
-            });
-        }
-
-        // 为卡片标记 data-demo-vid 以便精准回写观看进度条（兼容 Vue SPA 复用 DOM）
-        function tagCardForProgress(card) {
-            if (!card) return;
-            const anchor = card.querySelector('a[href*="/video/"]');
-            if (!anchor) return;
-            const parsed = parseVideoHref(anchor.getAttribute('href'));
-            if (!parsed) return;
-            const parsedVid = parsed.vid.toLowerCase();
-            const prevVid = card.dataset.demoVid || '';
-
-            if (prevVid === parsedVid) {
-                const cached = localProgressMap.get(parsedVid);
-                if (cached) {
-                    const coverWrap = card.querySelector('.bili-video-card__image--wrap, .bili-video-card__cover');
-                    if (coverWrap && !coverWrap.querySelector('.bili-demo-progress-track')) {
-                        renderCardProgressBar(parsed.vid, cached.currentTime, cached.duration);
-                    }
-                }
-                return;
-            }
-
-            card.dataset.demoVid = parsedVid;
-            if (prevVid) {
-                card.querySelectorAll('.bili-demo-progress-track').forEach((el) => el.remove());
-            }
-
-            const cached = localProgressMap.get(parsedVid);
-            if (cached) {
-                renderCardProgressBar(parsed.vid, cached.currentTime, cached.duration);
-            }
-        }
-
-        function scanCardsForProgress() {
-            injectSearchStyles();
-            document.querySelectorAll('.bili-video-card, .video-list-item').forEach(tagCardForProgress);
-        }
-
-        const pendingCards = new Set();
-        let scanRaf = 0;
-
-        function collectCardsFromNode(node) {
-            if (!node || node.nodeType !== 1) return;
-            if (node === modalBackdrop || (modalBackdrop && modalBackdrop.contains(node))) return;
-            if (node.classList && node.classList.contains('bili-demo-progress-track')) return;
-            if (node.matches && node.matches('.bili-video-card, .video-list-item')) {
-                pendingCards.add(node);
-                return;
-            }
-            if (node.closest) {
-                const parentCard = node.closest('.bili-video-card, .video-list-item');
-                if (parentCard) {
-                    pendingCards.add(parentCard);
-                    return;
-                }
-            }
-            if (node.querySelectorAll) {
-                node.querySelectorAll('.bili-video-card, .video-list-item').forEach((c) => pendingCards.add(c));
-            }
-        }
-
-        function schedulePendingCardsFlush() {
-            if (scanRaf || !pendingCards.size) return;
-            scanRaf = requestAnimationFrame(() => {
-                scanRaf = 0;
-                if (!pendingCards.size) return;
-                injectSearchStyles();
-                const batch = Array.from(pendingCards);
-                pendingCards.clear();
-                batch.forEach(tagCardForProgress);
-            });
-        }
-
-        const cardObserver = new MutationObserver((mutations) => {
-            if (!isEnabled) return;
-            for (let i = 0; i < mutations.length; i++) {
-                const m = mutations[i];
-                if (m.type === 'attributes') {
-                    const target = m.target;
-                    if (
-                        target &&
-                        target.nodeType === 1 &&
-                        target !== modalBackdrop &&
-                        !(modalBackdrop && modalBackdrop.contains(target))
-                    ) {
-                        const parentCard = target.closest ? target.closest('.bili-video-card, .video-list-item') : null;
-                        if (parentCard) pendingCards.add(parentCard);
-                    }
-                    continue;
-                }
-                const added = m.addedNodes;
-                for (let j = 0; j < added.length; j++) {
-                    collectCardsFromNode(added[j]);
-                }
-            }
-            if (pendingCards.size) schedulePendingCardsFlush();
-        });
-
-        function stopCardObserver() {
-            cardObserver.disconnect();
-            pendingCards.clear();
-            if (scanRaf) {
-                cancelAnimationFrame(scanRaf);
-                scanRaf = 0;
-            }
-        }
-
-        function startCardObserver() {
-            if (!isEnabled) return;
-            scanCardsForProgress();
-            if (document.body) {
-                cardObserver.observe(document.body, {
-                    childList: true,
-                    subtree: true,
-                    attributes: true,
-                    attributeFilter: ['href']
-                });
-            }
-        }
-
-        if (document.readyState === 'loading') {
-            document.addEventListener('DOMContentLoaded', startCardObserver, { once: true });
-        } else {
-            startCardObserver();
-        }
-
         // 直接接管搜索页视频卡片左键点击（中键/Ctrl/Shift/Alt+点击仍保留原生新标签页打开）
         document.addEventListener(
             'click',
@@ -2538,8 +2328,6 @@
 
                 const inCard = anchor.closest('.bili-video-card, .video-list-item');
                 if (!inCard) return;
-
-                tagCardForProgress(inCard);
 
                 e.preventDefault();
                 e.stopPropagation();
@@ -2623,7 +2411,6 @@
                 ) {
                     currentVideoCtx.currentTime = Number(e.data.currentTime) || 0;
                 }
-                renderCardProgressBar(e.data.vid, e.data.currentTime, e.data.duration);
             } else if (e.data.type === 'BILI_MODAL_CLOSE') {
                 if (modalFavPopover && modalFavPopover.classList.contains('is-open')) {
                     modalFavPopover.classList.remove('is-open');
