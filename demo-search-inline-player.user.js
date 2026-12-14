@@ -89,8 +89,9 @@
         const pageWin = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
         let isPrewarmMode = Boolean(initialPrewarm);
         let isPausedByModal = false;
+        let isWaitingForReveal = !isPrewarmMode;
         let savedMutedBeforePause = null;
-        let needRestoreMute = Boolean(initialPrewarm);
+        let needRestoreMute = true;
         let activeGateToken = 0;
         let activeLoadedVid = extractVidFromPath(location.pathname);
         let activeLoadedP = new URLSearchParams(location.search).get('p') || '';
@@ -108,10 +109,21 @@
         }
 
         function onMediaPlayAttempt(e) {
-            if (!isPrewarmMode && !isPausedByModal) return;
             const target = e.target;
-            if (target && target.tagName === 'VIDEO') {
+            if (!target || target.tagName !== 'VIDEO') return;
+            if (isPrewarmMode || isPausedByModal) {
                 enforceSilentPause(target);
+                return;
+            }
+            // 冷启动/切换视频在遮罩尚未撤掉前先保持静音（但不暂停，让首帧正常解码），避免声音比画面先出来
+            if (isWaitingForReveal) {
+                if (savedMutedBeforePause === null) {
+                    savedMutedBeforePause = Boolean(target.muted);
+                }
+                needRestoreMute = true;
+                try {
+                    target.muted = true;
+                } catch (err) {}
             }
         }
         document.addEventListener('play', onMediaPlayAttempt, true);
@@ -153,17 +165,6 @@
         let webScreenRaf = 0;
         let webScreenTimeout = null;
 
-        function markPlayerAncestors() {
-            const playerEl = document.getElementById('bilibili-player');
-            if (!playerEl) return false;
-            let cur = playerEl;
-            while (cur && cur !== document.body && cur !== document.documentElement) {
-                cur.classList.add('bili-modal-keep');
-                cur = cur.parentElement;
-            }
-            return true;
-        }
-
         function stopWebScreenWatcher() {
             if (webScreenRaf) {
                 cancelAnimationFrame(webScreenRaf);
@@ -182,7 +183,6 @@
         function ensureWebFullscreen() {
             const container = document.querySelector('#bilibili-player .bpx-player-container');
             if (!container) return false;
-            markPlayerAncestors();
             document.documentElement.classList.add('bili-modal-player-mounted');
             if (container.getAttribute('data-screen') === 'web') {
                 return true;
@@ -354,6 +354,18 @@
                 requestAnimationFrame(() => {
                     requestAnimationFrame(() => {
                         if (myToken !== activeGateToken) return;
+                        isWaitingForReveal = false;
+                        const video = document.querySelector('#bilibili-player video');
+                        if (video && !isPrewarmMode && !isPausedByModal) {
+                            if (needRestoreMute) {
+                                video.muted = savedMutedBeforePause !== null ? savedMutedBeforePause : false;
+                                needRestoreMute = false;
+                                savedMutedBeforePause = null;
+                            }
+                            if (video.paused && video.readyState >= 2) {
+                                video.play().catch(() => {});
+                            }
+                        }
                         const rawTitle = (document.title || '').replace(/_哔哩哔哩_bilibili$/i, '').trim();
                         postToParent({
                             type: 'BILI_MODAL_FRAME_READY',
@@ -372,10 +384,12 @@
                 const video = document.querySelector('#bilibili-player video');
 
                 if (video && !isPrewarmMode && !isPausedByModal) {
-                    if (needRestoreMute) {
-                        video.muted = savedMutedBeforePause !== null ? savedMutedBeforePause : false;
-                        needRestoreMute = false;
-                        savedMutedBeforePause = null;
+                    if (isWaitingForReveal) {
+                        if (savedMutedBeforePause === null) {
+                            savedMutedBeforePause = Boolean(video.muted);
+                        }
+                        needRestoreMute = true;
+                        video.muted = true;
                     }
                     if (video.paused && video.readyState >= 2) {
                         video.play().catch(() => {});
@@ -477,6 +491,7 @@
 
             isPrewarmMode = false;
             isPausedByModal = false;
+            isWaitingForReveal = true;
             const switchToken = ++activeGateToken;
             const targetEmbedUrl = appendReqParam(embedUrl, reqId);
 
@@ -493,6 +508,7 @@
             ) {
                 const video = document.querySelector('#bilibili-player video');
                 if (video) {
+                    isWaitingForReveal = false;
                     video.muted = savedMutedBeforePause !== null ? savedMutedBeforePause : false;
                     needRestoreMute = false;
                     savedMutedBeforePause = null;
@@ -803,10 +819,9 @@
                     pointer-events: none !important;
                 }
 
-                /* 白名单隔离：隐藏第三方浏览器扩展挂载到 html / body / #app 下的悬浮控件（使用祖先链 .bili-modal-keep 替代 :has()） */
+                /* 白名单隔离：隐藏第三方浏览器扩展挂载到 html / body 下的悬浮控件（不误伤 Vue 管理的 #app 内部祖先容器，避免 hydration 覆写 class 引发黑屏） */
                 html > :not(head):not(body):not(style):not(script):not(link),
-                html.bili-modal-player-mounted body > :not(#app):not(style):not(script):not(link):not(.bili-modal-keep),
-                html.bili-modal-player-mounted #app > :not(#bilibili-player):not(.bili-modal-keep) {
+                body > :not(#app):not(style):not(script):not(link) {
                     display: none !important;
                     visibility: hidden !important;
                     opacity: 0 !important;
@@ -925,8 +940,8 @@
         let prewarmObserverTimer = null;
         let currentCleanUrl = '';
         let fallbackRedirectUrl = '';
-        let prevHtmlOverflow = '';
-        let prevHtmlPaddingRight = '';
+        let savedScrollX = 0;
+        let savedScrollY = 0;
         let currentReqId = 0;
         let lastEscPopoverCloseAt = 0;
         let loadingFallbackTimer = null;
@@ -1497,6 +1512,23 @@
                 if (Date.now() - lastEscPopoverCloseAt < 120) return;
                 closeModal();
             });
+            // 阻止弹窗遮罩层滚轮/触控穿透到底层搜索页（无需修改 html/body overflow，彻底避免滚动条回顶与页面横跳）
+            modalBackdrop.addEventListener(
+                'wheel',
+                (e) => {
+                    if (modalFavPopover && modalFavPopover.contains(e.target)) return;
+                    e.preventDefault();
+                },
+                { passive: false }
+            );
+            modalBackdrop.addEventListener(
+                'touchmove',
+                (e) => {
+                    if (modalFavPopover && modalFavPopover.contains(e.target)) return;
+                    e.preventDefault();
+                },
+                { passive: false }
+            );
 
             modalBackdrop.querySelector('#bili-modal-close').addEventListener('click', closeModal);
 
@@ -2142,15 +2174,14 @@
             showLoadingOverlay(reqId);
 
             if (!modalBackdrop.open) {
-                const scrollbarWidth = Math.max(0, window.innerWidth - document.documentElement.clientWidth);
-                prevHtmlOverflow = document.documentElement.style.overflow;
-                prevHtmlPaddingRight = document.documentElement.style.paddingRight;
-                document.documentElement.style.overflow = 'hidden';
-                if (scrollbarWidth > 0) {
-                    document.documentElement.style.paddingRight = `${scrollbarWidth}px`;
-                }
+                savedScrollX = window.scrollX || document.documentElement.scrollLeft || 0;
+                savedScrollY = window.scrollY || document.documentElement.scrollTop || 0;
                 modalBackdrop.classList.remove('is-prewarming');
                 modalBackdrop.showModal();
+                // 防止浏览器因 dialog 自动聚焦导致页面滚动回顶
+                if ((window.scrollY || 0) !== savedScrollY) {
+                    window.scrollTo(savedScrollX, savedScrollY);
+                }
             }
             syncToastContainer(true);
 
@@ -2191,8 +2222,9 @@
             syncToastContainer(false);
             modalBackdrop.close();
             modalBackdrop.classList.add('is-prewarming');
-            document.documentElement.style.overflow = prevHtmlOverflow;
-            document.documentElement.style.paddingRight = prevHtmlPaddingRight;
+            if ((window.scrollY || 0) !== savedScrollY) {
+                window.scrollTo(savedScrollX, savedScrollY);
+            }
             currentCleanUrl = '';
             fallbackRedirectUrl = '';
 
@@ -2399,7 +2431,7 @@
                         modalTitleEl.title = e.data.title;
                     }
                     try {
-                        activeIframe.focus();
+                        activeIframe.focus({ preventScroll: true });
                     } catch (err) {}
                 }
             } else if (e.data.type === 'BILI_MODAL_PROGRESS') {
