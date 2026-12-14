@@ -190,6 +190,40 @@
         let webScreenWatcher = null;
         let webScreenRaf = 0;
         let webScreenTimeout = null;
+        let screenAttrObserver = null;
+        let observedScreenContainer = null;
+
+        function bindScreenLockObserver(container) {
+            if (!container || observedScreenContainer === container) return;
+            if (screenAttrObserver) {
+                screenAttrObserver.disconnect();
+                screenAttrObserver = null;
+            }
+            observedScreenContainer = container;
+            screenAttrObserver = new MutationObserver(() => {
+                if (document.fullscreenElement) return;
+                const mode = container.getAttribute('data-screen');
+                if (mode && mode !== 'web' && mode !== 'full') {
+                    requestAnimationFrame(() => {
+                        if (!document.fullscreenElement) {
+                            ensureWebFullscreen();
+                        }
+                    });
+                }
+            });
+            screenAttrObserver.observe(container, { attributes: true, attributeFilter: ['data-screen'] });
+        }
+
+        document.addEventListener('fullscreenchange', () => {
+            if (!document.fullscreenElement) {
+                requestAnimationFrame(() => {
+                    ensureWebFullscreen();
+                    setTimeout(() => {
+                        if (!document.fullscreenElement) ensureWebFullscreen();
+                    }, 80);
+                });
+            }
+        });
 
         function stopWebScreenWatcher() {
             if (webScreenRaf) {
@@ -209,6 +243,7 @@
         function ensureWebFullscreen() {
             const container = document.querySelector('#bilibili-player .bpx-player-container');
             if (!container) return false;
+            bindScreenLockObserver(container);
             document.documentElement.classList.add('bili-modal-player-mounted');
             if (container.getAttribute('data-screen') === 'web') {
                 return true;
@@ -997,7 +1032,7 @@
                 }
 
                 #bilibili-player .bpx-player-sending-area {
-                    flex: 0 0 auto !important;
+                    display: none !important;
                 }
 
                 #bilibili-player .bpx-player-ctrl-wide,
@@ -1053,6 +1088,8 @@
         let modalTitleEl = null;
         let modalAuthorEl = null;
         let modalPartSelect = null;
+        let modalMoreBtn = null;
+        let modalActionsPopover = null;
         let modalLikeBtn = null;
         let modalCoinBtn = null;
         let modalCoinPopover = null;
@@ -1206,8 +1243,8 @@
                     border: none;
                     max-width: none;
                     max-height: none;
-                    width: 100vw;
-                    height: 100vh;
+                    width: 100%;
+                    height: 100%;
                     background: transparent;
                     box-sizing: border-box;
                     overflow: hidden;
@@ -1233,6 +1270,9 @@
                 dialog#bili-modal-backdrop::backdrop {
                     background: rgba(0, 0, 0, 0.82);
                 }
+                dialog#bili-modal-backdrop.is-expanded {
+                    padding: 0;
+                }
                 #bili-modal-dialog {
                     width: min(1220px, 92vw);
                     height: min(750px, 88vh);
@@ -1246,19 +1286,20 @@
                     transition: width 0.2s ease, height 0.2s ease, border-radius 0.2s ease;
                 }
                 #bili-modal-dialog.is-expanded {
-                    width: 97vw;
-                    height: 95vh;
-                    border-radius: 8px;
+                    width: 100%;
+                    height: 100%;
+                    border-radius: 0;
+                    border: none;
                 }
                 #bili-modal-header {
-                    height: 46px;
-                    flex: 0 0 46px;
+                    height: 40px;
+                    flex: 0 0 40px;
                     background: #18191c;
                     border-bottom: 1px solid rgba(255, 255, 255, 0.08);
                     display: flex;
                     align-items: center;
                     justify-content: space-between;
-                    padding: 0 12px 0 14px;
+                    padding: 0 10px 0 14px;
                     gap: 10px;
                     user-select: none;
                     position: relative;
@@ -1379,6 +1420,13 @@
                     border-color: #fb7299;
                     color: #ff9ab5;
                 }
+                .bili-modal-btn-icon {
+                    width: 28px;
+                    padding: 0;
+                    justify-content: center;
+                    font-size: 13px;
+                    position: relative;
+                }
                 .bili-modal-btn-primary:hover {
                     background: #00aeec;
                     border-color: #00aeec;
@@ -1390,39 +1438,54 @@
                     color: #fff;
                 }
                 @media (max-width: 960px) {
-                    .bili-btn-label {
-                        display: none;
-                    }
-                    .bili-modal-btn {
-                        padding: 0 7px;
-                    }
                     #bili-modal-author {
                         max-width: 96px;
                     }
                 }
-                /* 收藏夹 / 投币快速浮层（相对各自触发按钮动态定位） */
-                #bili-modal-fav-popover,
-                #bili-modal-coin-popover {
+                /* 折叠互动菜单浮层（收纳点赞/投币/收藏/稍后再看及其子面板） */
+                #bili-modal-actions-popover {
                     position: absolute;
-                    top: 36px;
-                    left: 0;
-                    width: 240px;
-                    max-height: 280px;
-                    overflow-y: auto;
+                    top: 34px;
+                    right: 0;
+                    width: 344px;
                     background: #202227;
                     border: 1px solid rgba(255, 255, 255, 0.16);
                     border-radius: 10px;
-                    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.6);
+                    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.65);
                     padding: 8px;
                     display: none;
                     flex-direction: column;
-                    gap: 4px;
+                    gap: 8px;
                     z-index: 30;
                 }
+                #bili-modal-actions-popover.is-open {
+                    display: flex;
+                }
+                .bili-actions-grid {
+                    display: grid;
+                    grid-template-columns: repeat(4, 1fr);
+                    gap: 6px;
+                }
+                .bili-actions-grid .bili-modal-btn {
+                    height: 30px;
+                    padding: 0 6px;
+                    justify-content: center;
+                    font-size: 12px;
+                }
+                #bili-modal-fav-popover,
                 #bili-modal-coin-popover {
-                    width: 204px;
+                    border-top: 1px solid rgba(255, 255, 255, 0.1);
+                    padding-top: 8px;
+                    display: none;
+                    flex-direction: column;
+                    gap: 4px;
+                }
+                #bili-modal-fav-popover {
+                    max-height: 220px;
+                    overflow-y: auto;
+                }
+                #bili-modal-coin-popover {
                     gap: 8px;
-                    padding: 10px;
                 }
                 #bili-modal-fav-popover.is-open,
                 #bili-modal-coin-popover.is-open {
@@ -1626,16 +1689,20 @@
                             <select id="bili-modal-part-select" title="快捷切换分P"></select>
                         </div>
                         <div class="bili-modal-actions">
-                            <button type="button" class="bili-modal-btn" id="bili-modal-like" title="点赞 / 取消点赞">👍 <span class="bili-btn-label">点赞</span></button>
-                            <button type="button" class="bili-modal-btn" id="bili-modal-coin" title="给视频投币">💰 <span class="bili-btn-label">投币</span></button>
-                            <button type="button" class="bili-modal-btn" id="bili-modal-fav" title="选择收藏夹收藏">⭐ <span class="bili-btn-label">收藏</span></button>
-                            <button type="button" class="bili-modal-btn" id="bili-modal-toview" title="加入 / 移除稍后再看">🕒 <span class="bili-btn-label">稍后再看</span></button>
-                            <span class="bili-modal-divider"></span>
-                            <button type="button" class="bili-modal-btn" id="bili-modal-expand" title="切换大窗 / 默认尺寸">⛶ <span class="bili-btn-label">放大</span></button>
-                            <button type="button" class="bili-modal-btn bili-modal-btn-primary" id="bili-modal-open-origin" title="在新标签页打开完整详情页（含评论与简介）">↗ <span class="bili-btn-label">原页</span></button>
-                            <button type="button" class="bili-modal-btn bili-modal-btn-close" id="bili-modal-close" title="关闭弹窗 (Esc)">✕</button>
-                            <div id="bili-modal-coin-popover"></div>
-                            <div id="bili-modal-fav-popover"></div>
+                            <button type="button" class="bili-modal-btn bili-modal-btn-icon" id="bili-modal-more-btn" title="互动（点赞 / 投币 / 收藏 / 稍后再看）">⋯</button>
+                            <button type="button" class="bili-modal-btn bili-modal-btn-icon" id="bili-modal-expand" title="切换大窗 / 默认尺寸">⛶</button>
+                            <button type="button" class="bili-modal-btn bili-modal-btn-icon bili-modal-btn-primary" id="bili-modal-open-origin" title="在新标签页打开完整详情页（含评论与简介）">↗</button>
+                            <button type="button" class="bili-modal-btn bili-modal-btn-icon bili-modal-btn-close" id="bili-modal-close" title="关闭弹窗 (Esc)">✕</button>
+                            <div id="bili-modal-actions-popover">
+                                <div class="bili-actions-grid">
+                                    <button type="button" class="bili-modal-btn" id="bili-modal-like" title="点赞 / 取消点赞">👍 点赞</button>
+                                    <button type="button" class="bili-modal-btn" id="bili-modal-coin" title="给视频投币">💰 投币</button>
+                                    <button type="button" class="bili-modal-btn" id="bili-modal-fav" title="选择收藏夹收藏">⭐ 收藏</button>
+                                    <button type="button" class="bili-modal-btn" id="bili-modal-toview" title="加入 / 移除稍后再看">🕒 稍后再看</button>
+                                </div>
+                                <div id="bili-modal-coin-popover"></div>
+                                <div id="bili-modal-fav-popover"></div>
+                            </div>
                         </div>
                     </div>
                     <div id="bili-modal-body">
@@ -1658,6 +1725,8 @@
             modalTitleEl = modalBackdrop.querySelector('#bili-modal-title');
             modalAuthorEl = modalBackdrop.querySelector('#bili-modal-author');
             modalPartSelect = modalBackdrop.querySelector('#bili-modal-part-select');
+            modalMoreBtn = modalBackdrop.querySelector('#bili-modal-more-btn');
+            modalActionsPopover = modalBackdrop.querySelector('#bili-modal-actions-popover');
             modalLikeBtn = modalBackdrop.querySelector('#bili-modal-like');
             modalCoinBtn = modalBackdrop.querySelector('#bili-modal-coin');
             modalCoinPopover = modalBackdrop.querySelector('#bili-modal-coin-popover');
@@ -1673,10 +1742,10 @@
             modalIframeWrap = modalBackdrop.querySelector('#bili-modal-iframe-wrap');
 
             // 恢复记忆的大窗/默认尺寸状态
+            modalBackdrop.classList.toggle('is-expanded', isExpanded);
             modalDialog.classList.toggle('is-expanded', isExpanded);
-            modalExpandBtn.innerHTML = isExpanded
-                ? '🗗 <span class="bili-btn-label">还原</span>'
-                : '⛶ <span class="bili-btn-label">放大</span>';
+            modalExpandBtn.textContent = isExpanded ? '🗗' : '⛶';
+            modalExpandBtn.title = isExpanded ? '还原默认尺寸' : '放大窗口';
 
             modalBackdrop.addEventListener('click', (e) => {
                 if (e.target === modalBackdrop) {
@@ -1684,18 +1753,11 @@
                     return;
                 }
                 if (
-                    modalFavPopover.classList.contains('is-open') &&
-                    !modalFavPopover.contains(e.target) &&
-                    !modalFavBtn.contains(e.target)
+                    modalActionsPopover.classList.contains('is-open') &&
+                    !modalActionsPopover.contains(e.target) &&
+                    !modalMoreBtn.contains(e.target)
                 ) {
-                    modalFavPopover.classList.remove('is-open');
-                }
-                if (
-                    modalCoinPopover.classList.contains('is-open') &&
-                    !modalCoinPopover.contains(e.target) &&
-                    !modalCoinBtn.contains(e.target)
-                ) {
-                    modalCoinPopover.classList.remove('is-open');
+                    closeAnyOpenActionPopover();
                 }
             });
             modalBackdrop.addEventListener('cancel', (e) => {
@@ -1711,7 +1773,7 @@
             modalBackdrop.addEventListener(
                 'wheel',
                 (e) => {
-                    if (modalFavPopover && modalFavPopover.contains(e.target)) return;
+                    if (modalActionsPopover && modalActionsPopover.contains(e.target)) return;
                     e.preventDefault();
                 },
                 { passive: false }
@@ -1719,7 +1781,7 @@
             modalBackdrop.addEventListener(
                 'touchmove',
                 (e) => {
-                    if (modalFavPopover && modalFavPopover.contains(e.target)) return;
+                    if (modalActionsPopover && modalActionsPopover.contains(e.target)) return;
                     e.preventDefault();
                 },
                 { passive: false }
@@ -1727,13 +1789,23 @@
 
             modalBackdrop.querySelector('#bili-modal-close').addEventListener('click', closeModal);
 
+            modalMoreBtn.addEventListener('click', () => {
+                const nextOpen = !modalActionsPopover.classList.contains('is-open');
+                if (nextOpen) {
+                    modalActionsPopover.classList.add('is-open');
+                    modalMoreBtn.classList.add('is-active');
+                } else {
+                    closeAnyOpenActionPopover();
+                }
+            });
+
             modalExpandBtn.addEventListener('click', () => {
                 isExpanded = !isExpanded;
                 GM_setValue(STORE_KEY_EXPANDED, isExpanded);
+                modalBackdrop.classList.toggle('is-expanded', isExpanded);
                 modalDialog.classList.toggle('is-expanded', isExpanded);
-                modalExpandBtn.innerHTML = isExpanded
-                    ? '🗗 <span class="bili-btn-label">还原</span>'
-                    : '⛶ <span class="bili-btn-label">放大</span>';
+                modalExpandBtn.textContent = isExpanded ? '🗗' : '⛶';
+                modalExpandBtn.title = isExpanded ? '还原默认尺寸' : '放大窗口';
             });
 
             // 缩放动画（0.2s width/height transition）结束后通知 iframe 重算播放器画布与弹幕轨道密度
@@ -1824,34 +1896,30 @@
                 modalCoinPopover.classList.remove('is-open');
                 closed = true;
             }
+            if (modalActionsPopover && modalActionsPopover.classList.contains('is-open')) {
+                modalActionsPopover.classList.remove('is-open');
+                closed = true;
+            }
+            if (modalMoreBtn) modalMoreBtn.classList.remove('is-active');
             return closed;
         }
 
         function updateActionButtonsUI() {
             if (!modalLikeBtn) return;
             modalLikeBtn.classList.toggle('is-active', Boolean(currentVideoCtx.liked));
-            modalLikeBtn.innerHTML = currentVideoCtx.liked
-                ? '👍 <span class="bili-btn-label">已赞</span>'
-                : '👍 <span class="bili-btn-label">点赞</span>';
+            modalLikeBtn.textContent = currentVideoCtx.liked ? '👍 已赞' : '👍 点赞';
 
+            const c = Number(currentVideoCtx.coins) || 0;
             if (modalCoinBtn) {
-                const c = Number(currentVideoCtx.coins) || 0;
                 modalCoinBtn.classList.toggle('is-active', c > 0);
-                modalCoinBtn.innerHTML =
-                    c > 0
-                        ? `💰 <span class="bili-btn-label">已投(${c})</span>`
-                        : '💰 <span class="bili-btn-label">投币</span>';
+                modalCoinBtn.textContent = c > 0 ? `💰 已投(${c})` : '💰 投币';
             }
 
             modalFavBtn.classList.toggle('is-active-pink', Boolean(currentVideoCtx.faved));
-            modalFavBtn.innerHTML = currentVideoCtx.faved
-                ? '⭐ <span class="bili-btn-label">已藏</span>'
-                : '⭐ <span class="bili-btn-label">收藏</span>';
+            modalFavBtn.textContent = currentVideoCtx.faved ? '⭐ 已藏' : '⭐ 收藏';
 
             modalToviewBtn.classList.toggle('is-active', Boolean(currentVideoCtx.inToview));
-            modalToviewBtn.innerHTML = currentVideoCtx.inToview
-                ? '🕒 <span class="bili-btn-label">已加稍后</span>'
-                : '🕒 <span class="bili-btn-label">稍后再看</span>';
+            modalToviewBtn.textContent = currentVideoCtx.inToview ? '🕒 已加稍后' : '🕒 稍后再看';
         }
 
         function renderPartSelector(pages, activeP) {
@@ -2139,7 +2207,6 @@
                 return;
             }
 
-            positionActionPopover(modalCoinPopover, modalCoinBtn, 204);
             const canTwo = alreadyCoins === 0;
             modalCoinPopover.innerHTML = `
                 <div class="bili-fav-pop-title">选择投币数量${alreadyCoins > 0 ? `（已投 ${alreadyCoins} 枚）` : ''}</div>
@@ -2238,7 +2305,6 @@
             }
 
             favListLoadingReqId = snap.reqId;
-            positionActionPopover(modalFavPopover, modalFavBtn, 240);
             modalFavPopover.innerHTML = '<div class="bili-fav-pop-title">正在加载收藏夹...</div>';
             modalFavPopover.classList.add('is-open');
 
