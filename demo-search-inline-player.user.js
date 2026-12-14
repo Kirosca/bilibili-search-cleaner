@@ -97,9 +97,46 @@
     // -------------------------------------------------------------------------
     // 公共工具
     // -------------------------------------------------------------------------
+    const RE_AV_VID = /^av(\d+)$/i;
+    const RE_BV_VID = /^BV[0-9A-Za-z]+$/i;
+    const RE_VIDEO_PATH = /^\/video\/(BV[0-9A-Za-z]+|av\d+)/i;
+    const RE_RESTRICTED_REDIRECT = /\/(bangumi|cheese)\//i;
+
     function extractVidFromPath(pathname) {
-        const m = String(pathname || '').match(/^\/video\/(BV[0-9A-Za-z]+|av\d+)/i);
+        const m = String(pathname || '').match(RE_VIDEO_PATH);
         return m ? m[1] : '';
+    }
+
+    function isAvVidString(v) {
+        return RE_AV_VID.test(String(v || ''));
+    }
+
+    function buildVidQuery(vid) {
+        const s = String(vid || '');
+        return RE_AV_VID.test(s) ? `aid=${encodeURIComponent(s.slice(2))}` : `bvid=${encodeURIComponent(s)}`;
+    }
+
+    function normalizePages(rawPages) {
+        if (!Array.isArray(rawPages)) return [];
+        return rawPages.map((pg, idx) => ({
+            page: pg.page || idx + 1,
+            cid: pg.cid || 0,
+            part: pg.part || ''
+        }));
+    }
+
+    function buildVideoMetaFromApiData(vid, d) {
+        const pages = normalizePages(d && d.pages);
+        return {
+            aid: (d && d.aid) || 0,
+            bvid: (d && d.bvid) || (isAvVidString(vid) ? '' : vid),
+            cid: (d && d.cid) || (pages[0] && pages[0].cid) || 0,
+            title: (d && d.title) || '',
+            ownerMid: (d && d.owner && d.owner.mid) || 0,
+            ownerName: (d && d.owner && d.owner.name) || '',
+            pages,
+            redirect_url: (d && d.redirect_url) || ''
+        };
     }
 
     function getCookie(name) {
@@ -130,6 +167,9 @@
         let preloadingKey = '';
         let awaitingPreloadFirstFrame = false;
         let preloadCheckTimer = null;
+        let preloadFirstFrameCleanup = null;
+        let activeLoadSwapTimer = null;
+        let cachedPlayerContainer = null;
         let promotedPreloadReqId = 0;
         let promotedPreloadStartSec = 0;
         let promotedPreloadEmbedUrl = '';
@@ -140,16 +180,43 @@
             return normV ? `${normV}#${normP}` : '';
         }
 
+        function clearActiveLoadSwap() {
+            if (activeLoadSwapTimer) {
+                clearInterval(activeLoadSwapTimer);
+                activeLoadSwapTimer = null;
+            }
+        }
+
         function clearActivePreload() {
             if (preloadCheckTimer) {
                 clearInterval(preloadCheckTimer);
                 preloadCheckTimer = null;
+            }
+            if (preloadFirstFrameCleanup) {
+                try {
+                    preloadFirstFrameCleanup();
+                } catch (e) {}
+                preloadFirstFrameCleanup = null;
             }
             preloadingKey = '';
             awaitingPreloadFirstFrame = false;
             promotedPreloadReqId = 0;
             promotedPreloadStartSec = 0;
             promotedPreloadEmbedUrl = '';
+        }
+
+        function isPlayerSwapped(biliPlayer, targetCid, oldVideo, prevVideoSrc) {
+            let manifestCid = 0;
+            if (biliPlayer && typeof biliPlayer.getManifest === 'function') {
+                try {
+                    const manifest = biliPlayer.getManifest();
+                    manifestCid = manifest && manifest.cid ? Number(manifest.cid) : 0;
+                } catch (e) {}
+            }
+            const cidMatched = Boolean(manifestCid && targetCid && manifestCid === Number(targetCid));
+            const v = document.querySelector('#bilibili-player video');
+            const curSrc = v ? v.currentSrc || v.src || '' : '';
+            return Boolean(cidMatched || (v && ((v !== oldVideo && curSrc) || (curSrc && curSrc !== prevVideoSrc))));
         }
 
         installNetworkBlocker();
@@ -277,7 +344,10 @@
         }
 
         function ensureWebFullscreen() {
-            const container = document.querySelector('#bilibili-player .bpx-player-container');
+            if (!cachedPlayerContainer || !cachedPlayerContainer.isConnected) {
+                cachedPlayerContainer = document.querySelector('#bilibili-player .bpx-player-container');
+            }
+            const container = cachedPlayerContainer;
             if (!container) return false;
             bindScreenLockObserver(container);
             document.documentElement.classList.add('bili-modal-player-mounted');
@@ -652,6 +722,7 @@
             }
 
             clearActivePreload();
+            clearActiveLoadSwap();
 
             isShellOnlyPrewarm = false;
             isPrewarmMode = false;
@@ -740,26 +811,14 @@
                         biliPlayer.reload(reloadOpts);
 
                         const waitStart = Date.now();
-                        const srcCheckTimer = setInterval(() => {
+                        clearActiveLoadSwap();
+                        activeLoadSwapTimer = setInterval(() => {
                             if (switchToken !== activeGateToken) {
-                                clearInterval(srcCheckTimer);
+                                clearActiveLoadSwap();
                                 return;
                             }
-                            let manifestCid = 0;
-                            if (biliPlayer && typeof biliPlayer.getManifest === 'function') {
-                                try {
-                                    const manifest = biliPlayer.getManifest();
-                                    manifestCid = manifest && manifest.cid ? Number(manifest.cid) : 0;
-                                } catch (e) {}
-                            }
-                            const cidMatched = Boolean(manifestCid && meta.cid && manifestCid === Number(meta.cid));
-                            const v = document.querySelector('#bilibili-player video');
-                            const curSrc = v ? v.currentSrc || v.src || '' : '';
-                            const swapped = Boolean(
-                                cidMatched || (v && ((v !== oldVideo && curSrc) || (curSrc && curSrc !== prevVideoSrc)))
-                            );
-                            if (swapped) {
-                                clearInterval(srcCheckTimer);
+                            if (isPlayerSwapped(biliPlayer, meta.cid, oldVideo, prevVideoSrc)) {
+                                clearActiveLoadSwap();
                                 activeLoadedVid = pathVid;
                                 activeLoadedP = meta.p > 1 ? String(meta.p) : '';
                                 if (startTimeSec > 0) {
@@ -767,7 +826,7 @@
                                 }
                                 waitForStableFrame(reqId, true);
                             } else if (Date.now() - waitStart >= 2500) {
-                                clearInterval(srcCheckTimer);
+                                clearActiveLoadSwap();
                                 fallbackNavigate(targetEmbedUrl);
                             }
                         }, 60);
@@ -805,6 +864,7 @@
             }
 
             clearActivePreload();
+            clearActiveLoadSwap();
             isShellOnlyPrewarm = false;
             isPrewarmMode = true;
             isPausedByModal = true;
@@ -845,20 +905,7 @@
                     clearActivePreload();
                     return;
                 }
-                let manifestCid = 0;
-                if (typeof biliPlayer.getManifest === 'function') {
-                    try {
-                        const manifest = biliPlayer.getManifest();
-                        manifestCid = manifest && manifest.cid ? Number(manifest.cid) : 0;
-                    } catch (e) {}
-                }
-                const cidMatched = Boolean(manifestCid && Number(cid) && manifestCid === Number(cid));
-                const v = document.querySelector('#bilibili-player video');
-                const curSrc = v ? v.currentSrc || v.src || '' : '';
-                const swapped = Boolean(
-                    cidMatched || (v && ((v !== oldVideo && curSrc) || (curSrc && curSrc !== prevVideoSrc)))
-                );
-                if (swapped) {
+                if (isPlayerSwapped(biliPlayer, cid, oldVideo, prevVideoSrc)) {
                     const reqToPromote = promotedPreloadReqId;
                     const startSecToPromote = promotedPreloadStartSec;
                     clearActivePreload();
@@ -875,6 +922,7 @@
                         const notifyPreloadReady = (el) => {
                             if (preloadToken !== activeGateToken) return;
                             awaitingPreloadFirstFrame = false;
+                            preloadFirstFrameCleanup = null;
                             if (el) {
                                 enforceSilentPause(el);
                                 try {
@@ -899,12 +947,18 @@
                                 if (targetV.paused) targetV.play().catch(() => {});
                             } catch (err) {}
                             const onFirstFrame = () => {
-                                targetV.removeEventListener('loadeddata', onFirstFrame);
-                                targetV.removeEventListener('canplay', onFirstFrame);
+                                if (preloadFirstFrameCleanup) {
+                                    preloadFirstFrameCleanup();
+                                    preloadFirstFrameCleanup = null;
+                                }
                                 if (preloadToken !== activeGateToken) return;
                                 if (targetV.videoWidth > 0) {
                                     notifyPreloadReady(targetV);
                                 }
+                            };
+                            preloadFirstFrameCleanup = () => {
+                                targetV.removeEventListener('loadeddata', onFirstFrame);
+                                targetV.removeEventListener('canplay', onFirstFrame);
                             };
                             targetV.addEventListener('loadeddata', onFirstFrame, { once: true });
                             targetV.addEventListener('canplay', onFirstFrame, { once: true });
@@ -922,6 +976,7 @@
 
         function handlePauseModal() {
             clearActivePreload();
+            clearActiveLoadSwap();
             reportCurrentProgress(true);
             if (!isPrewarmMode && savedMutedBeforePause === null) {
                 const video = document.querySelector('#bilibili-player video');
@@ -2386,17 +2441,12 @@
             }
         }
 
-        // 悬停卡片轻量预拉取 /view 元数据（返回缓存对象，供点击秒切或后台静默预载首帧复用）
-        async function prefetchVideoMeta(vid) {
-            if (!vid) return null;
-            const cacheKey = String(vid).toLowerCase();
-            const existing = getCachedVideoMeta(cacheKey);
-            if (existing) return existing;
+        // 统一 /x/web-interface/view 拉取（带 inflightViewMap 并发去重）
+        function fetchViewApiJson(vid) {
+            const cacheKey = String(vid || '').toLowerCase();
             let promise = inflightViewMap.get(cacheKey);
             if (!promise) {
-                const isAv = /^av(\d+)$/i.test(vid);
-                const query = isAv ? `aid=${encodeURIComponent(vid.slice(2))}` : `bvid=${encodeURIComponent(vid)}`;
-                promise = fetch(`https://api.bilibili.com/x/web-interface/view?${query}`, {
+                promise = fetch(`https://api.bilibili.com/x/web-interface/view?${buildVidQuery(vid)}`, {
                     credentials: 'include'
                 })
                     .then((r) => r.json())
@@ -2405,27 +2455,18 @@
                     });
                 inflightViewMap.set(cacheKey, promise);
             }
+            return promise;
+        }
+
+        // 悬停卡片轻量预拉取 /view 元数据（返回缓存对象，供点击秒切或后台静默预载首帧复用）
+        async function prefetchVideoMeta(vid) {
+            if (!vid) return null;
+            const existing = getCachedVideoMeta(vid);
+            if (existing) return existing;
             try {
-                const json = await promise;
+                const json = await fetchViewApiJson(vid);
                 if (!json || json.code !== 0 || !json.data) return null;
-                const d = json.data;
-                const pages = Array.isArray(d.pages)
-                    ? d.pages.map((pg, idx) => ({
-                          page: pg.page || idx + 1,
-                          cid: pg.cid || 0,
-                          part: pg.part || ''
-                      }))
-                    : [];
-                const meta = {
-                    aid: d.aid || 0,
-                    bvid: d.bvid || (isAvVidString(vid) ? '' : vid),
-                    cid: d.cid || (pages[0] && pages[0].cid) || 0,
-                    title: d.title || '',
-                    ownerMid: (d.owner && d.owner.mid) || 0,
-                    ownerName: (d.owner && d.owner.name) || '',
-                    pages,
-                    redirect_url: d.redirect_url || ''
-                };
+                const meta = buildVideoMetaFromApiData(vid, json.data);
                 setCachedVideoMeta(vid, meta);
                 return meta;
             } catch (e) {
@@ -2435,70 +2476,30 @@
 
         // 冷启动且未命中缓存时，父页首拍并行拉取 1 次 /view，使顶栏分P与收藏夹在 100ms 内立即可用（带并发去重）
         async function hydrateColdStartMeta(vid, targetPNum, reqId) {
-            if (!vid) return;
-            const cacheKey = String(vid).toLowerCase();
-            if (getCachedVideoMeta(cacheKey)) return;
-
-            let promise = inflightViewMap.get(cacheKey);
-            if (!promise) {
-                const isAv = /^av(\d+)$/i.test(vid);
-                const query = isAv ? `aid=${encodeURIComponent(vid.slice(2))}` : `bvid=${encodeURIComponent(vid)}`;
-                promise = fetch(`https://api.bilibili.com/x/web-interface/view?${query}`, {
-                    credentials: 'include'
-                })
-                    .then((r) => r.json())
-                    .finally(() => {
-                        inflightViewMap.delete(cacheKey);
-                    });
-                inflightViewMap.set(cacheKey, promise);
-            }
-
+            if (!vid || getCachedVideoMeta(vid)) return;
             try {
-                const json = await promise;
+                const json = await fetchViewApiJson(vid);
                 if (!json || json.code !== 0 || !json.data) {
                     if (reqId === currentReqId) {
                         showLoadingError((json && json.message) || '视频已失效或无法播放');
                     }
                     return;
                 }
-                const d = json.data;
-                const pages = Array.isArray(d.pages)
-                    ? d.pages.map((pg, idx) => ({
-                          page: pg.page || idx + 1,
-                          cid: pg.cid || 0,
-                          part: pg.part || ''
-                      }))
-                    : [];
-                const meta = {
-                    aid: d.aid || 0,
-                    bvid: d.bvid || (isAvVidString(vid) ? '' : vid),
-                    cid: d.cid || (pages[0] && pages[0].cid) || 0,
-                    title: d.title || '',
-                    ownerMid: (d.owner && d.owner.mid) || 0,
-                    ownerName: (d.owner && d.owner.name) || '',
-                    pages,
-                    redirect_url: d.redirect_url || ''
-                };
+                const meta = buildVideoMetaFromApiData(vid, json.data);
                 setCachedVideoMeta(vid, meta);
                 if (reqId !== currentReqId) return;
                 applyVideoMetaToCtx(meta, targetPNum);
-                if (meta.redirect_url && /\/(bangumi|cheese)\//i.test(meta.redirect_url)) {
+                if (meta.redirect_url && RE_RESTRICTED_REDIRECT.test(meta.redirect_url)) {
                     showLoadingError('该内容为番剧或课程视频，请前往原页观看', meta.redirect_url);
                 }
             } catch (e) {}
-        }
-
-        function isAvVidString(v) {
-            return /^av(\d+)$/i.test(String(v || ''));
         }
 
         // 单次请求 /x/web-interface/archive/relation 同时回显点赞与收藏状态
         async function hydrateModalRelation(vid, reqId) {
             if (!getCookie('bili_jct') || !vid) return;
             try {
-                const isAv = /^av(\d+)$/i.test(vid);
-                const query = isAv ? `aid=${encodeURIComponent(vid.slice(2))}` : `bvid=${encodeURIComponent(vid)}`;
-                const resp = await fetch(`https://api.bilibili.com/x/web-interface/archive/relation?${query}`, {
+                const resp = await fetch(`https://api.bilibili.com/x/web-interface/archive/relation?${buildVidQuery(vid)}`, {
                     credentials: 'include'
                 });
                 const json = await resp.json();
@@ -3161,6 +3162,7 @@
 
         function openModal({ vid, p, t, cleanUrl, embedUrl, title, author, authorUrl, cover }) {
             ensureModalDom();
+            stopPrewarmObserver();
             pauseSearchPagePreviews();
             closeAnyOpenActionPopover();
             favListLoadingReqId = 0;
