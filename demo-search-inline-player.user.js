@@ -1287,7 +1287,7 @@
                     height: var(--bili-modal-h);
                     background: #141518;
                     border-radius: 12px;
-                    overflow: hidden;
+                    overflow: visible;
                     display: flex;
                     flex-direction: column;
                     box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
@@ -1307,37 +1307,37 @@
                     border-radius: 0;
                     border: none;
                 }
+                #bili-modal-dialog.is-expanded #bili-modal-header,
+                #bili-modal-dialog.is-expanded #bili-modal-body {
+                    border-radius: 0;
+                }
                 #bili-modal-resize-handle {
                     position: absolute;
-                    right: 0;
-                    bottom: 0;
-                    width: 14px;
-                    height: 14px;
+                    right: -6px;
+                    bottom: -6px;
+                    width: 18px;
+                    height: 18px;
                     cursor: nwse-resize;
                     z-index: 40;
                     touch-action: none;
-                    opacity: 0.28;
+                    opacity: 0;
                     transition: opacity 0.15s ease;
                 }
                 #bili-modal-resize-handle::after {
                     content: '';
                     position: absolute;
-                    right: 3px;
-                    bottom: 3px;
-                    width: 7px;
-                    height: 7px;
-                    border-right: 2px solid rgba(255, 255, 255, 0.72);
-                    border-bottom: 2px solid rgba(255, 255, 255, 0.72);
-                    border-bottom-right-radius: 3px;
-                    transition: border-color 0.15s ease;
+                    right: 5px;
+                    bottom: 5px;
+                    width: 14px;
+                    height: 14px;
+                    border-right: 2px solid #00aeec;
+                    border-bottom: 2px solid #00aeec;
+                    border-bottom-right-radius: 12px;
+                    box-sizing: border-box;
                 }
                 #bili-modal-resize-handle:hover,
                 #bili-modal-dialog.is-resizing #bili-modal-resize-handle {
-                    opacity: 0.95;
-                }
-                #bili-modal-resize-handle:hover::after,
-                #bili-modal-dialog.is-resizing #bili-modal-resize-handle::after {
-                    border-color: #00aeec;
+                    opacity: 1;
                 }
                 #bili-modal-dialog.is-expanded #bili-modal-resize-handle {
                     display: none;
@@ -1365,6 +1365,7 @@
                     height: 40px;
                     flex: 0 0 40px;
                     background: #18191c;
+                    border-radius: 11px 11px 0 0;
                     border-bottom: 1px solid rgba(255, 255, 255, 0.08);
                     display: flex;
                     align-items: center;
@@ -1638,6 +1639,7 @@
                     position: relative;
                     flex: 1;
                     background: #000;
+                    border-radius: 0 0 11px 11px;
                     overflow: hidden;
                 }
                 #bili-modal-iframe-wrap {
