@@ -2,7 +2,7 @@
 // @name         Bilibili 搜索页弹窗原版播放器 Demo (方案A)
 // @namespace    http://tampermonkey.net/
 // @version      0.3.0
-// @description  在 B 站搜索页左键点击视频卡片直接原地弹窗播放（常驻保活 iframe + player.reload 无刷新切流、快捷分P、一键点赞/收藏/稍后再看）；中键/Ctrl+点击仍新标签打开原页。
+// @description  在 B 站搜索页左键点击视频卡片直接原地弹窗播放（常驻保活 iframe + 悬停意图预热 + player.reload 无刷新切流、快捷分P、一键点赞/投币/收藏/稍后再看）；中键/Ctrl+点击仍新标签打开原页。
 // @author       Kirosca
 // @match        *://search.bilibili.com/*
 // @match        *://www.bilibili.com/video/*
@@ -481,9 +481,48 @@
             location.replace(url);
         }
 
-        function handleLoadVideo({ vid, bvid, p, embedUrl, reqId, aid, cid, title }) {
+        function applyPendingStartTime(sec) {
+            const targetSec = Math.floor(Number(sec) || 0);
+            if (targetSec <= 0) return;
+            try {
+                if (pageWin.player && typeof pageWin.player.seek === 'function') {
+                    pageWin.player.seek(targetSec);
+                    return;
+                }
+            } catch (e) {}
+            const applyToVideo = () => {
+                const v = document.querySelector('#bilibili-player video');
+                if (!v) return false;
+                if (v.readyState >= 1) {
+                    try {
+                        if (Math.abs((v.currentTime || 0) - targetSec) > 1.5) {
+                            v.currentTime = targetSec;
+                        }
+                    } catch (e) {}
+                    return true;
+                }
+                v.addEventListener(
+                    'loadedmetadata',
+                    () => {
+                        try {
+                            if (Math.abs((v.currentTime || 0) - targetSec) > 1.5) {
+                                v.currentTime = targetSec;
+                            }
+                        } catch (e) {}
+                    },
+                    { once: true }
+                );
+                return true;
+            };
+            if (!applyToVideo()) {
+                setTimeout(applyToVideo, 250);
+            }
+        }
+
+        function handleLoadVideo({ vid, bvid, p, t, embedUrl, reqId, aid, cid, title }) {
             // 切换前先回传上一个视频的观看进度
             reportCurrentProgress(true);
+            const startTimeSec = Math.max(0, Math.floor(Number(t) || 0));
 
             const wasPrewarm = isPrewarmMode;
             const currentVideoEl = document.querySelector('#bilibili-player video');
@@ -502,13 +541,16 @@
             const currentNormP = activeLoadedP === '1' ? '' : activeLoadedP;
             const targetNormP = targetP === '1' ? '' : targetP;
 
-            // 命中同一视频同一分P：直接恢复播放
+            // 命中同一视频同一分P：直接恢复播放（若携带新的空降时间戳则执行跳转）
             if (
                 activeLoadedVid &&
                 vid &&
                 activeLoadedVid.toLowerCase() === vid.toLowerCase() &&
                 currentNormP === targetNormP
             ) {
+                if (startTimeSec > 0) {
+                    applyPendingStartTime(startTimeSec);
+                }
                 const video = document.querySelector('#bilibili-player video');
                 if (video) {
                     isWaitingForReveal = false;
@@ -544,8 +586,11 @@
                         if (switchToken !== activeGateToken) return;
                         const pathVid = meta.bvid || (meta.aid ? `av${meta.aid}` : vid);
                         try {
-                            const nextPath =
-                                meta.p > 1 ? `/video/${pathVid}/?p=${encodeURIComponent(meta.p)}` : `/video/${pathVid}/`;
+                            const nextParams = new URLSearchParams();
+                            if (meta.p > 1) nextParams.set('p', String(meta.p));
+                            if (startTimeSec > 0) nextParams.set('t', String(startTimeSec));
+                            const qs = nextParams.toString();
+                            const nextPath = qs ? `/video/${pathVid}/?${qs}` : `/video/${pathVid}/`;
                             history.replaceState(null, '', nextPath);
                             if (meta.title) document.title = `${meta.title}_哔哩哔哩_bilibili`;
                         } catch (e) {}
@@ -587,6 +632,9 @@
                                 clearInterval(srcCheckTimer);
                                 activeLoadedVid = pathVid;
                                 activeLoadedP = meta.p > 1 ? String(meta.p) : '';
+                                if (startTimeSec > 0) {
+                                    applyPendingStartTime(startTimeSec);
+                                }
                                 waitForStableFrame(reqId);
                             } else if (Date.now() - waitStart >= 2500) {
                                 clearInterval(srcCheckTimer);
@@ -638,12 +686,30 @@
             }
         }
 
+        function handleResizeModal() {
+            try {
+                if (pageWin.player && typeof pageWin.player.resize === 'function') {
+                    pageWin.player.resize();
+                }
+            } catch (e) {}
+            try {
+                window.dispatchEvent(new Event('resize'));
+                requestAnimationFrame(() => {
+                    try {
+                        window.dispatchEvent(new Event('resize'));
+                    } catch (err) {}
+                });
+            } catch (e) {}
+        }
+
         window.addEventListener('message', (e) => {
             if (e.origin !== SEARCH_ORIGIN || !e.data || typeof e.data !== 'object') return;
             if (e.data.type === 'BILI_MODAL_LOAD_VIDEO') {
                 handleLoadVideo(e.data);
             } else if (e.data.type === 'BILI_MODAL_ACTIVATE_PREWARM') {
                 handleActivatePrewarm(e.data);
+            } else if (e.data.type === 'BILI_MODAL_RESIZE') {
+                handleResizeModal();
             } else if (e.data.type === 'BILI_MODAL_PAUSE') {
                 handlePauseModal();
             }
@@ -944,6 +1010,8 @@
         let modalAuthorEl = null;
         let modalPartSelect = null;
         let modalLikeBtn = null;
+        let modalCoinBtn = null;
+        let modalCoinPopover = null;
         let modalFavBtn = null;
         let modalFavPopover = null;
         let modalToviewBtn = null;
@@ -1025,6 +1093,7 @@
             title: '',
             currentTime: 0,
             liked: false,
+            coins: 0,
             faved: false,
             inToview: false
         };
@@ -1286,8 +1355,9 @@
                         max-width: 96px;
                     }
                 }
-                /* 收藏夹快速勾选浮层（相对收藏按钮动态定位） */
-                #bili-modal-fav-popover {
+                /* 收藏夹 / 投币快速浮层（相对各自触发按钮动态定位） */
+                #bili-modal-fav-popover,
+                #bili-modal-coin-popover {
                     position: absolute;
                     top: 36px;
                     left: 0;
@@ -1304,8 +1374,48 @@
                     gap: 4px;
                     z-index: 30;
                 }
-                #bili-modal-fav-popover.is-open {
+                #bili-modal-coin-popover {
+                    width: 204px;
+                    gap: 8px;
+                    padding: 10px;
+                }
+                #bili-modal-fav-popover.is-open,
+                #bili-modal-coin-popover.is-open {
                     display: flex;
+                }
+                .bili-coin-choices {
+                    display: flex;
+                    gap: 8px;
+                }
+                .bili-coin-choice-btn {
+                    flex: 1;
+                    height: 32px;
+                    border-radius: 7px;
+                    border: 1px solid rgba(255, 255, 255, 0.16);
+                    background: rgba(255, 255, 255, 0.06);
+                    color: #f1f2f3;
+                    font-size: 12px;
+                    font-weight: 600;
+                    cursor: pointer;
+                    transition: background 0.15s ease, border-color 0.15s ease;
+                }
+                .bili-coin-choice-btn:hover:not(:disabled) {
+                    background: rgba(0, 174, 236, 0.24);
+                    border-color: #00aeec;
+                    color: #fff;
+                }
+                .bili-coin-choice-btn:disabled {
+                    opacity: 0.42;
+                    cursor: not-allowed;
+                }
+                .bili-coin-like-row {
+                    display: flex;
+                    align-items: center;
+                    gap: 6px;
+                    font-size: 12px;
+                    color: #c9ccd0;
+                    cursor: pointer;
+                    user-select: none;
                 }
                 .bili-fav-pop-title {
                     font-size: 12px;
@@ -1472,12 +1582,14 @@
                         </div>
                         <div class="bili-modal-actions">
                             <button type="button" class="bili-modal-btn" id="bili-modal-like" title="点赞 / 取消点赞">👍 <span class="bili-btn-label">点赞</span></button>
+                            <button type="button" class="bili-modal-btn" id="bili-modal-coin" title="给视频投币">🪙 <span class="bili-btn-label">投币</span></button>
                             <button type="button" class="bili-modal-btn" id="bili-modal-fav" title="选择收藏夹收藏">⭐ <span class="bili-btn-label">收藏</span></button>
                             <button type="button" class="bili-modal-btn" id="bili-modal-toview" title="加入 / 移除稍后再看">🕒 <span class="bili-btn-label">稍后再看</span></button>
                             <span class="bili-modal-divider"></span>
                             <button type="button" class="bili-modal-btn" id="bili-modal-expand" title="切换大窗 / 默认尺寸">⛶ <span class="bili-btn-label">放大</span></button>
                             <button type="button" class="bili-modal-btn bili-modal-btn-primary" id="bili-modal-open-origin" title="在新标签页打开完整详情页（含评论与简介）">↗ <span class="bili-btn-label">原页</span></button>
                             <button type="button" class="bili-modal-btn bili-modal-btn-close" id="bili-modal-close" title="关闭弹窗 (Esc)">✕</button>
+                            <div id="bili-modal-coin-popover"></div>
                             <div id="bili-modal-fav-popover"></div>
                         </div>
                     </div>
@@ -1502,6 +1614,8 @@
             modalAuthorEl = modalBackdrop.querySelector('#bili-modal-author');
             modalPartSelect = modalBackdrop.querySelector('#bili-modal-part-select');
             modalLikeBtn = modalBackdrop.querySelector('#bili-modal-like');
+            modalCoinBtn = modalBackdrop.querySelector('#bili-modal-coin');
+            modalCoinPopover = modalBackdrop.querySelector('#bili-modal-coin-popover');
             modalFavBtn = modalBackdrop.querySelector('#bili-modal-fav');
             modalFavPopover = modalBackdrop.querySelector('#bili-modal-fav-popover');
             modalToviewBtn = modalBackdrop.querySelector('#bili-modal-toview');
@@ -1531,11 +1645,17 @@
                 ) {
                     modalFavPopover.classList.remove('is-open');
                 }
+                if (
+                    modalCoinPopover.classList.contains('is-open') &&
+                    !modalCoinPopover.contains(e.target) &&
+                    !modalCoinBtn.contains(e.target)
+                ) {
+                    modalCoinPopover.classList.remove('is-open');
+                }
             });
             modalBackdrop.addEventListener('cancel', (e) => {
                 e.preventDefault();
-                if (modalFavPopover && modalFavPopover.classList.contains('is-open')) {
-                    modalFavPopover.classList.remove('is-open');
+                if (closeAnyOpenActionPopover()) {
                     lastEscPopoverCloseAt = Date.now();
                     return;
                 }
@@ -1569,6 +1689,17 @@
                 modalExpandBtn.innerHTML = isExpanded
                     ? '🗗 <span class="bili-btn-label">还原</span>'
                     : '⛶ <span class="bili-btn-label">放大</span>';
+            });
+
+            // 缩放动画（0.2s width/height transition）结束后通知 iframe 重算播放器画布与弹幕轨道密度
+            modalDialog.addEventListener('transitionend', (e) => {
+                if (e.target !== modalDialog) return;
+                if (e.propertyName !== 'width' && e.propertyName !== 'height') return;
+                if (activeIframe && activeIframe.contentWindow) {
+                    try {
+                        activeIframe.contentWindow.postMessage({ type: 'BILI_MODAL_RESIZE' }, VIDEO_ORIGIN);
+                    } catch (err) {}
+                }
             });
 
             function buildOriginUrlWithProgress(baseUrl) {
@@ -1628,11 +1759,27 @@
             // 一键点赞 / 取消点赞
             modalLikeBtn.addEventListener('click', handleToggleLike);
 
+            // 一键投币（展开 1币/2币 + 同时点赞浮层）
+            modalCoinBtn.addEventListener('click', handleToggleCoinPopover);
+
             // 一键收藏（展开收藏夹勾选浮层）
             modalFavBtn.addEventListener('click', handleToggleFavPopover);
 
             // 一键稍后再看
             modalToviewBtn.addEventListener('click', handleToggleToview);
+        }
+
+        function closeAnyOpenActionPopover() {
+            let closed = false;
+            if (modalFavPopover && modalFavPopover.classList.contains('is-open')) {
+                modalFavPopover.classList.remove('is-open');
+                closed = true;
+            }
+            if (modalCoinPopover && modalCoinPopover.classList.contains('is-open')) {
+                modalCoinPopover.classList.remove('is-open');
+                closed = true;
+            }
+            return closed;
         }
 
         function updateActionButtonsUI() {
@@ -1641,6 +1788,15 @@
             modalLikeBtn.innerHTML = currentVideoCtx.liked
                 ? '👍 <span class="bili-btn-label">已赞</span>'
                 : '👍 <span class="bili-btn-label">点赞</span>';
+
+            if (modalCoinBtn) {
+                const c = Number(currentVideoCtx.coins) || 0;
+                modalCoinBtn.classList.toggle('is-active', c > 0);
+                modalCoinBtn.innerHTML =
+                    c > 0
+                        ? `🪙 <span class="bili-btn-label">已投(${c})</span>`
+                        : '🪙 <span class="bili-btn-label">投币</span>';
+            }
 
             modalFavBtn.classList.toggle('is-active-pink', Boolean(currentVideoCtx.faved));
             modalFavBtn.innerHTML = currentVideoCtx.faved
@@ -1759,6 +1915,7 @@
                 const json = await resp.json();
                 if (reqId !== currentReqId || !json || json.code !== 0 || !json.data) return;
                 currentVideoCtx.liked = Boolean(json.data.like);
+                currentVideoCtx.coins = Number(json.data.coin) || 0;
                 currentVideoCtx.faved = Boolean(json.data.favorite);
                 updateActionButtonsUI();
             } catch (e) {}
@@ -1867,33 +2024,128 @@
             }
         }
 
-        function positionFavPopover() {
-            if (!modalFavPopover || !modalFavBtn) return;
-            const actionsEl = modalFavBtn.parentElement;
+        function positionActionPopover(popoverEl, btnEl, popWidth) {
+            if (!popoverEl || !btnEl) return;
+            const actionsEl = btnEl.parentElement;
             if (!actionsEl) return;
-            const popWidth = 240;
             if (modalDialog && typeof modalDialog.getBoundingClientRect === 'function') {
                 const dialogRect = modalDialog.getBoundingClientRect();
                 const actionsRect = actionsEl.getBoundingClientRect();
-                const btnRect = modalFavBtn.getBoundingClientRect();
+                const btnRect = btnEl.getBoundingClientRect();
                 if (dialogRect.width > 0 && actionsRect.width > 0) {
                     const btnCenterInDialog = btnRect.left - dialogRect.left + btnRect.width / 2;
                     const minInDialog = 8;
                     const maxInDialog = Math.max(minInDialog, dialogRect.width - popWidth - 8);
                     const leftInDialog = Math.min(maxInDialog, Math.max(minInDialog, Math.round(btnCenterInDialog - popWidth / 2)));
                     const leftInActions = Math.round(leftInDialog - (actionsRect.left - dialogRect.left));
-                    modalFavPopover.style.left = `${leftInActions}px`;
-                    modalFavPopover.style.right = 'auto';
+                    popoverEl.style.left = `${leftInActions}px`;
+                    popoverEl.style.right = 'auto';
                     return;
                 }
             }
             const actionsWidth = actionsEl.offsetWidth || 260;
-            const btnCenter = modalFavBtn.offsetLeft + modalFavBtn.offsetWidth / 2;
+            const btnCenter = btnEl.offsetLeft + btnEl.offsetWidth / 2;
             const idealLeft = Math.round(btnCenter - popWidth / 2);
             const maxLeft = actionsWidth - popWidth;
             const clampedLeft = Math.min(maxLeft, Math.max(-80, idealLeft));
-            modalFavPopover.style.left = `${clampedLeft}px`;
-            modalFavPopover.style.right = 'auto';
+            popoverEl.style.left = `${clampedLeft}px`;
+            popoverEl.style.right = 'auto';
+        }
+
+        function handleToggleCoinPopover() {
+            if (!modalCoinPopover) return;
+            if (modalCoinPopover.classList.contains('is-open')) {
+                modalCoinPopover.classList.remove('is-open');
+                return;
+            }
+            if (modalFavPopover) modalFavPopover.classList.remove('is-open');
+
+            const csrf = getCookie('bili_jct');
+            if (!csrf) {
+                showToast('🔒 请先登录 B 站后再投币');
+                return;
+            }
+            const alreadyCoins = Number(currentVideoCtx.coins) || 0;
+            if (alreadyCoins >= 2) {
+                showToast('🪙 本视频你已投满 2 枚硬币');
+                return;
+            }
+            const snap = {
+                reqId: currentReqId,
+                aid: currentVideoCtx.aid,
+                bvid: currentVideoCtx.bvid
+            };
+            if (!snap.aid) {
+                showToast('视频信息加载中，请稍候 1 秒再点');
+                return;
+            }
+
+            positionActionPopover(modalCoinPopover, modalCoinBtn, 204);
+            const canTwo = alreadyCoins === 0;
+            modalCoinPopover.innerHTML = `
+                <div class="bili-fav-pop-title">选择投币数量${alreadyCoins > 0 ? `（已投 ${alreadyCoins} 枚）` : ''}</div>
+                <div class="bili-coin-choices">
+                    <button type="button" class="bili-coin-choice-btn" data-multiply="1">🪙 1 币</button>
+                    <button type="button" class="bili-coin-choice-btn" data-multiply="2" ${canTwo ? '' : 'disabled'}>🪙🪙 2 币</button>
+                </div>
+                <label class="bili-coin-like-row">
+                    <input type="checkbox" id="bili-coin-also-like" ${currentVideoCtx.liked ? '' : 'checked'}>
+                    <span>同时点赞内容</span>
+                </label>
+            `;
+            modalCoinPopover.classList.add('is-open');
+
+            const likeCheckbox = modalCoinPopover.querySelector('#bili-coin-also-like');
+            const choiceBtns = modalCoinPopover.querySelectorAll('.bili-coin-choice-btn');
+            choiceBtns.forEach((btn) => {
+                btn.addEventListener('click', async () => {
+                    const multiply = Number(btn.dataset.multiply) || 1;
+                    const selectLike = likeCheckbox && likeCheckbox.checked ? 1 : 0;
+                    choiceBtns.forEach((b) => {
+                        b.disabled = true;
+                    });
+                    try {
+                        const body = new URLSearchParams({
+                            aid: String(snap.aid),
+                            multiply: String(multiply),
+                            select_like: String(selectLike),
+                            cross_domain: 'true',
+                            csrf
+                        });
+                        const resp = await fetch('https://api.bilibili.com/x/web-interface/coin/add', {
+                            method: 'POST',
+                            credentials: 'include',
+                            headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
+                            body: body.toString()
+                        });
+                        const json = await resp.json();
+                        if (snap.reqId !== currentReqId) return;
+                        if (json && json.code === 0) {
+                            currentVideoCtx.coins = Math.min(2, (Number(currentVideoCtx.coins) || 0) + multiply);
+                            if (selectLike || (json.data && json.data.like)) {
+                                currentVideoCtx.liked = true;
+                            }
+                            updateActionButtonsUI();
+                            modalCoinPopover.classList.remove('is-open');
+                            showToast(
+                                `🪙 投币成功（+${multiply}）${selectLike && ! ( alreadyCoins > 0 ) ? '，已同时点赞' : ''}`
+                            );
+                        } else {
+                            showToast(`投币失败：${(json && json.message) || '请稍后重试'}`);
+                            choiceBtns.forEach((b) => {
+                                if (b.dataset.multiply === '1' || canTwo) b.disabled = false;
+                            });
+                        }
+                    } catch (err) {
+                        if (snap.reqId === currentReqId) {
+                            showToast('投币请求失败，请检查网络');
+                            choiceBtns.forEach((b) => {
+                                if (b.dataset.multiply === '1' || canTwo) b.disabled = false;
+                            });
+                        }
+                    }
+                });
+            });
         }
 
         async function handleToggleFavPopover() {
@@ -1901,6 +2153,7 @@
                 modalFavPopover.classList.remove('is-open');
                 return;
             }
+            if (modalCoinPopover) modalCoinPopover.classList.remove('is-open');
             if (favListLoadingReqId === currentReqId && currentReqId > 0) return;
             const csrf = getCookie('bili_jct');
             const uid = getCookie('DedeUserID');
@@ -1919,7 +2172,7 @@
             }
 
             favListLoadingReqId = snap.reqId;
-            positionFavPopover();
+            positionActionPopover(modalFavPopover, modalFavBtn, 240);
             modalFavPopover.innerHTML = '<div class="bili-fav-pop-title">正在加载收藏夹...</div>';
             modalFavPopover.classList.add('is-open');
 
@@ -2284,12 +2537,12 @@
             }
         }
 
-        function openModal({ vid, p, cleanUrl, embedUrl, title, author, authorUrl, cover, badgeText }) {
+        function openModal({ vid, p, t, cleanUrl, embedUrl, title, author, authorUrl, cover, badgeText }) {
             ensureModalDom();
             clearTimeout(idleReclaimTimer);
             idleReclaimTimer = null;
             pauseSearchPagePreviews();
-            modalFavPopover.classList.remove('is-open');
+            closeAnyOpenActionPopover();
             favListLoadingReqId = 0;
             if (modalLikeBtn) modalLikeBtn.disabled = false;
             if (modalToviewBtn) modalToviewBtn.disabled = false;
@@ -2299,6 +2552,7 @@
 
             const isAvVid = /^av(\d+)$/i.test(vid);
             const targetPNum = Math.max(1, Number(p) || 1);
+            const initialStartSec = Math.max(0, Math.floor(Number(t) || 0));
             currentVideoCtx = {
                 vid,
                 aid: isAvVid ? Number(vid.slice(2)) || 0 : 0,
@@ -2307,8 +2561,9 @@
                 pages: [],
                 title: title || '',
                 authorUrl: authorUrl || '',
-                currentTime: 0,
+                currentTime: initialStartSec,
                 liked: false,
+                coins: 0,
                 faved: false,
                 inToview: false
             };
@@ -2378,6 +2633,7 @@
                 vid,
                 bvid: currentVideoCtx.bvid || '',
                 p: p || '',
+                t: initialStartSec,
                 aid: dispatchAid,
                 cid: dispatchCid,
                 title: dispatchTitle,
@@ -2391,7 +2647,7 @@
             clearLoadingTimers();
             clearActivatePrewarmTimer();
             currentReqId++;
-            modalFavPopover.classList.remove('is-open');
+            closeAnyOpenActionPopover();
             favListLoadingReqId = 0;
             if (modalLikeBtn) modalLikeBtn.disabled = false;
             if (modalToviewBtn) modalToviewBtn.disabled = false;
@@ -2438,6 +2694,26 @@
             toastTimer = setTimeout(() => toast.classList.remove('is-show'), 2200);
         }
 
+        function parseStartTimeParam(tRaw, startProgressRaw) {
+            if (tRaw) {
+                const s = String(tRaw).trim();
+                if (/^\d+(\.\d+)?$/.test(s)) {
+                    return Math.max(0, Math.floor(Number(s)));
+                }
+                const hms = s.match(/^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s?)?$/i);
+                if (hms && (hms[1] || hms[2] || hms[3])) {
+                    const hh = Number(hms[1] || 0);
+                    const mm = Number(hms[2] || 0);
+                    const ss = Number(hms[3] || 0);
+                    return Math.max(0, Math.floor(hh * 3600 + mm * 60 + ss));
+                }
+            }
+            if (startProgressRaw && /^\d+$/.test(String(startProgressRaw).trim())) {
+                return Math.max(0, Math.floor(Number(startProgressRaw) / 1000));
+            }
+            return 0;
+        }
+
         function parseVideoHref(rawHref) {
             if (!rawHref) return null;
             let urlObj;
@@ -2451,16 +2727,30 @@
             if (!match) return null;
 
             const vid = match[1];
-            const cleanUrl = `${VIDEO_ORIGIN}/video/${vid}/`;
-            const embedObj = new URL(cleanUrl);
+            const cleanBase = `${VIDEO_ORIGIN}/video/${vid}/`;
+            const cleanObj = new URL(cleanBase);
+            const embedObj = new URL(cleanBase);
+
             const p = urlObj.searchParams.get('p') || '';
-            if (p) embedObj.searchParams.set('p', p);
+            const tSec = parseStartTimeParam(
+                urlObj.searchParams.get('t'),
+                urlObj.searchParams.get('start_progress')
+            );
+            if (p) {
+                cleanObj.searchParams.set('p', p);
+                embedObj.searchParams.set('p', p);
+            }
+            if (tSec > 0) {
+                cleanObj.searchParams.set('t', String(tSec));
+                embedObj.searchParams.set('t', String(tSec));
+            }
             embedObj.searchParams.set(MODAL_QUERY_KEY, MODAL_QUERY_VAL);
 
             return {
                 vid,
                 p,
-                cleanUrl: p ? `${cleanUrl}?p=${encodeURIComponent(p)}` : cleanUrl,
+                t: tSec,
+                cleanUrl: cleanObj.toString(),
                 embedUrl: embedObj.toString()
             };
         }
@@ -2597,6 +2887,7 @@
                 openModal({
                     vid: parsed.vid,
                     p: parsed.p,
+                    t: parsed.t,
                     cleanUrl: parsed.cleanUrl,
                     embedUrl: parsed.embedUrl,
                     title,
@@ -2614,8 +2905,7 @@
             (e) => {
                 if (e.key === 'Escape' && !e.isComposing && modalBackdrop && modalBackdrop.open) {
                     e.preventDefault();
-                    if (modalFavPopover && modalFavPopover.classList.contains('is-open')) {
-                        modalFavPopover.classList.remove('is-open');
+                    if (closeAnyOpenActionPopover()) {
                         lastEscPopoverCloseAt = Date.now();
                         return;
                     }
@@ -2679,8 +2969,7 @@
                     currentVideoCtx.currentTime = Number(e.data.currentTime) || 0;
                 }
             } else if (e.data.type === 'BILI_MODAL_CLOSE') {
-                if (modalFavPopover && modalFavPopover.classList.contains('is-open')) {
-                    modalFavPopover.classList.remove('is-open');
+                if (closeAnyOpenActionPopover()) {
                     lastEscPopoverCloseAt = Date.now();
                     return;
                 }
