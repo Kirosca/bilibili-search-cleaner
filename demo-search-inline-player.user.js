@@ -1091,7 +1091,6 @@
 
         let modalBackdrop = null;
         let modalDialog = null;
-        let modalBadgeEl = null;
         let modalTitleEl = null;
         let modalAuthorEl = null;
         let modalPartSelect = null;
@@ -1385,20 +1384,6 @@
                     min-width: 0;
                     flex: 1;
                 }
-                #bili-modal-badge {
-                    font-size: 11px;
-                    font-weight: 600;
-                    color: #ffe399;
-                    background: rgba(255, 198, 64, 0.16);
-                    border: 1px solid rgba(255, 198, 64, 0.32);
-                    padding: 2px 7px;
-                    border-radius: 999px;
-                    white-space: nowrap;
-                    flex-shrink: 0;
-                }
-                #bili-modal-badge:empty {
-                    display: none;
-                }
                 #bili-modal-title {
                     color: #f1f2f3;
                     font-size: 14px;
@@ -1419,11 +1404,6 @@
                     padding: 2px 8px;
                     border-radius: 999px;
                     text-decoration: none;
-                    transition: color 0.15s ease, background 0.15s ease;
-                }
-                #bili-modal-author[href]:hover {
-                    color: #fff;
-                    background: rgba(0, 174, 236, 0.22);
                 }
                 #bili-modal-author:not([href]) {
                     pointer-events: none;
@@ -1756,7 +1736,6 @@
                 <div id="bili-modal-dialog">
                     <div id="bili-modal-header">
                         <div class="bili-modal-meta">
-                            <span id="bili-modal-badge"></span>
                             <span id="bili-modal-title">正在加载视频...</span>
                             <a id="bili-modal-author" target="_blank" rel="noopener noreferrer"></a>
                             <select id="bili-modal-part-select" title="快捷切换分P"></select>
@@ -1796,7 +1775,6 @@
             document.body.appendChild(modalBackdrop);
 
             modalDialog = modalBackdrop.querySelector('#bili-modal-dialog');
-            modalBadgeEl = modalBackdrop.querySelector('#bili-modal-badge');
             modalTitleEl = modalBackdrop.querySelector('#bili-modal-title');
             modalAuthorEl = modalBackdrop.querySelector('#bili-modal-author');
             modalPartSelect = modalBackdrop.querySelector('#bili-modal-part-select');
@@ -2177,6 +2155,17 @@
                     modalTitleEl.title = meta.title;
                 }
             }
+            if (meta.ownerMid && !currentVideoCtx.authorUrl) {
+                currentVideoCtx.authorUrl = `https://space.bilibili.com/${meta.ownerMid}`;
+                if (modalAuthorEl) {
+                    const authorName = meta.ownerName || (modalAuthorEl.textContent || '').replace(/^UP:\s*/, '');
+                    if (authorName && !modalAuthorEl.textContent) {
+                        modalAuthorEl.textContent = `UP: ${authorName}`;
+                    }
+                    modalAuthorEl.href = currentVideoCtx.authorUrl;
+                    modalAuthorEl.title = authorName ? `访问 UP 主空间：${authorName}` : '访问 UP 主空间';
+                }
+            }
         }
 
         // 冷启动且未命中缓存时，父页首拍并行拉取 1 次 /view，使顶栏分P与收藏夹在 100ms 内立即可用（带并发去重）
@@ -2220,6 +2209,8 @@
                     bvid: d.bvid || (isAvVidString(vid) ? '' : vid),
                     cid: d.cid || (pages[0] && pages[0].cid) || 0,
                     title: d.title || '',
+                    ownerMid: (d.owner && d.owner.mid) || 0,
+                    ownerName: (d.owner && d.owner.name) || '',
                     pages,
                     redirect_url: d.redirect_url || ''
                 };
@@ -2896,7 +2887,7 @@
             }
         }
 
-        function openModal({ vid, p, t, cleanUrl, embedUrl, title, author, authorUrl, cover, badgeText }) {
+        function openModal({ vid, p, t, cleanUrl, embedUrl, title, author, authorUrl, cover }) {
             ensureModalDom();
             clearTimeout(idleReclaimTimer);
             idleReclaimTimer = null;
@@ -2928,7 +2919,6 @@
                 inToview: false
             };
 
-            modalBadgeEl.textContent = badgeText || '';
             modalTitleEl.textContent = title || cleanUrl;
             modalTitleEl.title = title || cleanUrl;
             modalAuthorEl.textContent = author ? `UP: ${author}` : '';
@@ -3151,16 +3141,18 @@
             let author = '';
             let authorUrl = '';
             let cover = '';
-            let badgeText = '';
             if (card) {
                 const titleNode = card.querySelector('.bili-video-card__info--tit, h3[title]');
                 title = (titleNode?.getAttribute('title') || titleNode?.textContent || '').trim();
-                const authorLinkNode = card.querySelector('a.bili-video-card__info--author[href]');
                 const authorNameNode =
                     card.querySelector('span.bili-video-card__info--author') ||
-                    authorLinkNode ||
                     card.querySelector('.bili-video-card__info--author');
-                author = (authorNameNode?.textContent || '').replace(/\s+/g, ' ').trim();
+                const authorLinkNode =
+                    authorNameNode?.closest('a[href]') ||
+                    card.querySelector('a.bili-video-card__info--owner[href]') ||
+                    card.querySelector('a[href*="space.bilibili.com/"]') ||
+                    card.querySelector('a.bili-video-card__info--author[href]');
+                author = (authorNameNode?.textContent || authorLinkNode?.textContent || '').replace(/\s+/g, ' ').trim();
                 const rawAuthorHref = authorLinkNode?.getAttribute('href') || '';
                 if (rawAuthorHref) {
                     try {
@@ -3171,15 +3163,6 @@
                 cover = normalizeCoverUrl(
                     imgNode?.currentSrc || imgNode?.getAttribute('src') || imgNode?.getAttribute('data-src') || ''
                 );
-                // 若同时运行了主脚本，顺带复用卡片上的品质勋章文本
-                const badgePill = card.querySelector('.bili-cleaner-badge-pill');
-                if (badgePill) {
-                    const tagText = (badgePill.querySelector('.bili-cleaner-badge-tag')?.textContent || '').trim();
-                    const scoreText = (badgePill.querySelector('.bili-cleaner-badge-score')?.textContent || '').trim();
-                    badgeText =
-                        [tagText, scoreText].filter(Boolean).join(' ') ||
-                        (badgePill.textContent || '').replace(/\s+/g, ' ').trim();
-                }
             }
             if (!title) {
                 title = (
@@ -3189,7 +3172,7 @@
                     ''
                 ).trim();
             }
-            return { title, author, authorUrl, cover, badgeText };
+            return { title, author, authorUrl, cover };
         }
 
         // 悬停意图预热（Hover-Intent 280ms）：未创建常驻实例前，鼠标在视频卡片停留满 280ms 即静默预热该卡片，兼顾零闲置内存与首开提速
@@ -3265,7 +3248,7 @@
                 e.stopPropagation();
                 e.stopImmediatePropagation();
 
-                const { title, author, authorUrl, cover, badgeText } = extractCardMeta(anchor);
+                const { title, author, authorUrl, cover } = extractCardMeta(anchor);
                 openModal({
                     vid: parsed.vid,
                     p: parsed.p,
@@ -3275,8 +3258,7 @@
                     title,
                     author,
                     authorUrl,
-                    cover,
-                    badgeText
+                    cover
                 });
             },
             true
