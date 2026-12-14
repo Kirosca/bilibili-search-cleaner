@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Bilibili 搜索页弹窗原版播放器 Demo (方案A)
 // @namespace    http://tampermonkey.net/
-// @version      0.3.0
-// @description  在 B 站搜索页左键点击视频卡片直接原地弹窗播放（常驻保活 iframe + 悬停意图预热 + player.reload 无刷新切流、快捷分P、一键点赞/投币/收藏/稍后再看）；中键/Ctrl+点击仍新标签打开原页。
+// @version      0.4.0
+// @description  在 B 站搜索页左键点击视频卡片直接原地弹窗播放（常驻保活 iframe + 悬停意图预热 + player.reload 无刷新切流、快捷分P、一键点赞/投币/收藏/稍后再看、标准事件总线解耦）；中键/Ctrl+点击仍新标签打开原页。
 // @author       Kirosca
 // @match        *://search.bilibili.com/*
 // @match        *://www.bilibili.com/video/*
@@ -18,6 +18,32 @@
 
 (function () {
     'use strict';
+
+    /**
+     * 【架构与松耦合事件总线协议 (v0.4.0)】
+     * 1. 双端隔离：
+     *    - 搜索页顶层（search.bilibili.com）：原生 <dialog> Top Layer 弹窗、左键拦截、悬停 280ms 意图预热、顶栏轻信息与三连互动。
+     *    - 视频页内层（www.bilibili.com/video/*）：仅在非顶层且带 ?bili_modal_player=1 时激活，拦截无关请求、网页全屏分层撤遮罩、player.reload 热切流。
+     * 2. 跨脚本松耦合事件总线（在 unsafeWindow / window 上派发与监听 CustomEvent，可与主脚本零侵入联动）：
+     *    - 对外派发：
+     *      • bili-inline-player:open     detail: { vid, bvid, aid, p, t, title, cleanUrl }
+     *      • bili-inline-player:ready    detail: { vid, bvid, aid, p, title }
+     *      • bili-inline-player:progress detail: { vid, bvid, aid, p, currentTime, duration }
+     *      • bili-inline-player:action   detail: { vid, bvid, aid, action: 'like'|'coin'|'fav'|'toview', value }
+     *      • bili-inline-player:close    detail: { vid, bvid, aid, p, currentTime, duration }
+     *    - 接收外部指令：
+     *      • bili-inline-player:request-open  detail: { url?, vid?, p?, t?, title?, author?, authorUrl?, cover?, badgeText? }
+     *      • bili-inline-player:request-close
+     */
+    const INLINE_PLAYER_EVENTS = Object.freeze({
+        OPEN: 'bili-inline-player:open',
+        READY: 'bili-inline-player:ready',
+        PROGRESS: 'bili-inline-player:progress',
+        ACTION: 'bili-inline-player:action',
+        CLOSE: 'bili-inline-player:close',
+        REQUEST_OPEN: 'bili-inline-player:request-open',
+        REQUEST_CLOSE: 'bili-inline-player:request-close'
+    });
 
     const MODAL_QUERY_KEY = 'bili_modal_player';
     const MODAL_QUERY_VAL = '1';
@@ -993,9 +1019,27 @@
     // 搜索页：直接接管左键点击 + 顶栏轻信息/分P/轻互动 + 可选后台预热
     // -------------------------------------------------------------------------
     function initSearchModalMode() {
+        const hostWin = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
         const STORE_KEY_ENABLED = 'bili_demo_modal_player_enabled';
         const STORE_KEY_PREWARM = 'bili_demo_modal_prewarm';
         const STORE_KEY_EXPANDED = 'bili_demo_modal_expanded';
+
+        // 跨 Tampermonkey 沙箱安全派发标准 CustomEvent（兼容 Chrome / Edge / Firefox Xray）
+        function emitBridgeEvent(eventName, payload) {
+            try {
+                const jsonStr = JSON.stringify(payload || {});
+                const safeDetail =
+                    hostWin.JSON && typeof hostWin.JSON.parse === 'function'
+                        ? hostWin.JSON.parse(jsonStr)
+                        : JSON.parse(jsonStr);
+                const EvtCtor = typeof hostWin.CustomEvent === 'function' ? hostWin.CustomEvent : CustomEvent;
+                hostWin.dispatchEvent(new EvtCtor(eventName, { detail: safeDetail }));
+            } catch (e) {
+                try {
+                    window.dispatchEvent(new CustomEvent(eventName, { detail: payload || {} }));
+                } catch (err) {}
+            }
+        }
 
         let isEnabled = GM_getValue(STORE_KEY_ENABLED, true);
         let isPrewarmEnabled = GM_getValue(STORE_KEY_PREWARM, false);
@@ -1092,6 +1136,7 @@
             pages: [],
             title: '',
             currentTime: 0,
+            duration: 0,
             liked: false,
             coins: 0,
             faved: false,
@@ -1954,6 +1999,13 @@
                     currentVideoCtx.liked = nextLike;
                     updateActionButtonsUI();
                     showToast(nextLike ? '👍 点赞成功' : '已取消点赞');
+                    emitBridgeEvent(INLINE_PLAYER_EVENTS.ACTION, {
+                        vid: currentVideoCtx.vid,
+                        bvid: snap.bvid || currentVideoCtx.bvid,
+                        aid: snap.aid || currentVideoCtx.aid,
+                        action: 'like',
+                        value: nextLike
+                    });
                 } else if (json && json.code === 65006) {
                     currentVideoCtx.liked = true;
                     updateActionButtonsUI();
@@ -2010,6 +2062,13 @@
                     currentVideoCtx.inToview = nextInToview;
                     updateActionButtonsUI();
                     showToast(nextInToview ? '🕒 已加入「稍后再看」' : '已从「稍后再看」移除');
+                    emitBridgeEvent(INLINE_PLAYER_EVENTS.ACTION, {
+                        vid: currentVideoCtx.vid,
+                        bvid: snap.bvid || currentVideoCtx.bvid,
+                        aid: snap.aid || currentVideoCtx.aid,
+                        action: 'toview',
+                        value: nextInToview
+                    });
                 } else {
                     showToast(`操作失败：${(json && json.message) || '请稍后重试'}`);
                 }
@@ -2130,6 +2189,13 @@
                             showToast(
                                 `🪙 投币成功（+${multiply}）${selectLike && ! ( alreadyCoins > 0 ) ? '，已同时点赞' : ''}`
                             );
+                            emitBridgeEvent(INLINE_PLAYER_EVENTS.ACTION, {
+                                vid: currentVideoCtx.vid,
+                                bvid: snap.bvid || currentVideoCtx.bvid,
+                                aid: snap.aid || currentVideoCtx.aid,
+                                action: 'coin',
+                                value: currentVideoCtx.coins
+                            });
                         } else {
                             showToast(`投币失败：${(json && json.message) || '请稍后重试'}`);
                             choiceBtns.forEach((b) => {
@@ -2241,6 +2307,13 @@
                                 currentVideoCtx.faved = list.some((f) => f.fav_state === 1);
                                 updateActionButtonsUI();
                                 showToast(add ? `⭐ 已收藏到「${folder.title}」` : `已从「${folder.title}」移除`);
+                                emitBridgeEvent(INLINE_PLAYER_EVENTS.ACTION, {
+                                    vid: currentVideoCtx.vid,
+                                    bvid: snap.bvid || currentVideoCtx.bvid,
+                                    aid: snap.aid || currentVideoCtx.aid,
+                                    action: 'fav',
+                                    value: currentVideoCtx.faved
+                                });
                             } else {
                                 cb.checked = !add;
                                 showToast(`收藏失败：${(dealJson && dealJson.message) || '请稍后重试'}`);
@@ -2562,6 +2635,7 @@
                 title: title || '',
                 authorUrl: authorUrl || '',
                 currentTime: initialStartSec,
+                duration: 0,
                 liked: false,
                 coins: 0,
                 faved: false,
@@ -2640,10 +2714,28 @@
                 embedUrl,
                 reqId
             });
+
+            emitBridgeEvent(INLINE_PLAYER_EVENTS.OPEN, {
+                vid,
+                bvid: currentVideoCtx.bvid || '',
+                aid: currentVideoCtx.aid || 0,
+                p: targetPNum,
+                t: initialStartSec,
+                title: currentVideoCtx.title || '',
+                cleanUrl
+            });
         }
 
         function closeModal() {
             if (!modalBackdrop || !modalBackdrop.open) return;
+            const closingSnap = {
+                vid: currentVideoCtx.vid,
+                bvid: currentVideoCtx.bvid,
+                aid: currentVideoCtx.aid,
+                p: currentVideoCtx.p,
+                currentTime: currentVideoCtx.currentTime || 0,
+                duration: currentVideoCtx.duration || 0
+            };
             clearLoadingTimers();
             clearActivatePrewarmTimer();
             currentReqId++;
@@ -2666,6 +2758,10 @@
             }
             currentCleanUrl = '';
             fallbackRedirectUrl = '';
+
+            if (closingSnap.vid) {
+                emitBridgeEvent(INLINE_PLAYER_EVENTS.CLOSE, closingSnap);
+            }
 
             clearTimeout(idleReclaimTimer);
             idleReclaimTimer = setTimeout(() => {
@@ -2958,15 +3054,36 @@
                     try {
                         activeIframe.focus({ preventScroll: true });
                     } catch (err) {}
+                    emitBridgeEvent(INLINE_PLAYER_EVENTS.READY, {
+                        vid: currentVideoCtx.vid,
+                        bvid: currentVideoCtx.bvid,
+                        aid: currentVideoCtx.aid,
+                        p: currentVideoCtx.p,
+                        title: currentVideoCtx.title || e.data.title || ''
+                    });
                 }
             } else if (e.data.type === 'BILI_MODAL_PROGRESS') {
                 const msgVid = String(e.data.vid || '').toLowerCase();
-                if (
+                const curTime = Number(e.data.currentTime) || 0;
+                const dur = Number(e.data.duration) || 0;
+                const matchesCurrent =
                     msgVid &&
                     (msgVid === String(currentVideoCtx.bvid || '').toLowerCase() ||
-                        msgVid === String(currentVideoCtx.vid || '').toLowerCase())
-                ) {
-                    currentVideoCtx.currentTime = Number(e.data.currentTime) || 0;
+                        msgVid === String(currentVideoCtx.vid || '').toLowerCase());
+                if (matchesCurrent) {
+                    currentVideoCtx.currentTime = curTime;
+                    if (dur > 0) currentVideoCtx.duration = dur;
+                }
+                if (msgVid && dur > 0 && curTime > 0) {
+                    const cached = getCachedVideoMeta(e.data.vid);
+                    emitBridgeEvent(INLINE_PLAYER_EVENTS.PROGRESS, {
+                        vid: e.data.vid,
+                        bvid: (matchesCurrent && currentVideoCtx.bvid) || (cached && cached.bvid) || (/^BV/i.test(e.data.vid) ? e.data.vid : ''),
+                        aid: (matchesCurrent && currentVideoCtx.aid) || (cached && cached.aid) || 0,
+                        p: matchesCurrent ? currentVideoCtx.p : 1,
+                        currentTime: curTime,
+                        duration: dur
+                    });
                 }
             } else if (e.data.type === 'BILI_MODAL_CLOSE') {
                 if (closeAnyOpenActionPopover()) {
@@ -2976,6 +3093,54 @@
                 closeModal();
             }
         });
+
+        // 监听外部脚本（如主脚本）通过标准 CustomEvent 主动唤起或关闭弹窗播放器
+        function handleExternalOpenRequest(e) {
+            const d = e && e.detail;
+            if (!d || typeof d !== 'object') return;
+            const rawUrl = d.url || (d.vid ? `${VIDEO_ORIGIN}/video/${d.vid}/` : '');
+            const parsed = parseVideoHref(rawUrl);
+            if (!parsed) return;
+            const p = d.p !== undefined ? String(d.p || '') : parsed.p;
+            const t = d.t !== undefined ? Math.max(0, Math.floor(Number(d.t) || 0)) : parsed.t;
+            const rebuilt = parseVideoHref(
+                `${VIDEO_ORIGIN}/video/${parsed.vid}/?${new URLSearchParams(
+                    Object.assign({}, p ? { p } : {}, t > 0 ? { t: String(t) } : {})
+                ).toString()}`
+            ) || parsed;
+
+            openModal({
+                vid: rebuilt.vid,
+                p: rebuilt.p,
+                t: rebuilt.t,
+                cleanUrl: rebuilt.cleanUrl,
+                embedUrl: rebuilt.embedUrl,
+                title: d.title || '',
+                author: d.author || '',
+                authorUrl: d.authorUrl || '',
+                cover: normalizeCoverUrl(d.cover || ''),
+                badgeText: d.badgeText || ''
+            });
+        }
+
+        function handleExternalCloseRequest() {
+            closeModal();
+        }
+
+        const eventTargets = hostWin !== window ? [hostWin, window] : [window];
+        eventTargets.forEach((targetWin) => {
+            try {
+                targetWin.addEventListener(INLINE_PLAYER_EVENTS.REQUEST_OPEN, handleExternalOpenRequest);
+                targetWin.addEventListener(INLINE_PLAYER_EVENTS.REQUEST_CLOSE, handleExternalCloseRequest);
+            } catch (e) {}
+        });
+
+        try {
+            hostWin.__BILI_INLINE_PLAYER__ = Object.freeze({
+                version: '0.4.0',
+                events: Object.assign({}, INLINE_PLAYER_EVENTS)
+            });
+        } catch (e) {}
 
         registerMenus();
         if (isPrewarmEnabled) schedulePrewarm();
