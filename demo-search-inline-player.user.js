@@ -829,7 +829,7 @@
                                 clearActiveLoadSwap();
                                 fallbackNavigate(targetEmbedUrl);
                             }
-                        }, 60);
+                        }, 30);
                     })
                     .catch((err) => {
                         if (switchToken === activeGateToken) {
@@ -1060,9 +1060,17 @@
                 /\/x\/web-interface\/archive\/related/i,
                 /\/x\/web-interface\/index\/top\/rcmd/i,
                 /\/x\/web-interface\/wbi\/index\/top\/feed/i,
+                /\/x\/web-interface\/archive\/(has\/like|coins|favoured)/i,
+                /\/x\/web-interface\/view\/conclusion\//i,
+                /\/x\/web-interface\/search\/default/i,
+                /\/x\/web-interface\/card(\?|$)/i,
+                /\/x\/player\/online\/total/i,
+                /\/x\/relation\/stat/i,
+                /\/x\/elec\//i,
                 /\/x\/msgfeed\//i,
                 /\/x\/polymer\/web-dynamic\/v1\/feed\/nav/i,
                 /\/x\/ad\//i,
+                /data\.bilibili\.com/i,
                 /cm\.bilibili\.com/i,
                 /api\.live\.bilibili\.com/i
             ];
@@ -1921,11 +1929,14 @@
                     font-size: 13px;
                     overflow: hidden;
                     opacity: 1;
-                    transition: opacity 0.18s ease;
+                    visibility: visible;
+                    transition: opacity 0.16s ease, visibility 0s linear 0s;
                 }
                 #bili-modal-loading.is-hidden {
                     opacity: 0;
+                    visibility: hidden;
                     pointer-events: none;
+                    transition: opacity 0.16s ease, visibility 0s linear 0.16s;
                 }
                 #bili-modal-cover-bg {
                     position: absolute;
@@ -2908,11 +2919,15 @@
         function ensurePreconnectHints() {
             if (preconnectInjected || !document.head) return;
             preconnectInjected = true;
-            ['https://www.bilibili.com', 'https://api.bilibili.com'].forEach((origin) => {
+            [
+                { origin: 'https://www.bilibili.com', cred: true },
+                { origin: 'https://api.bilibili.com', cred: true },
+                { origin: 'https://s1.hdslb.com', cred: false }
+            ].forEach(({ origin, cred }) => {
                 const link = document.createElement('link');
                 link.rel = 'preconnect';
                 link.href = origin;
-                link.crossOrigin = 'use-credentials';
+                link.crossOrigin = cred ? 'use-credentials' : 'anonymous';
                 document.head.appendChild(link);
             });
         }
