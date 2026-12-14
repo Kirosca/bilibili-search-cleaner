@@ -196,16 +196,28 @@
         }
 
         function startWebScreenBootstrap() {
+            if (tryEarlyInitialStateCheck()) return;
             if (ensureWebFullscreen()) {
                 stopWebScreenWatcher();
                 onBootstrapReady();
                 return;
+            }
+            if (document.readyState === 'complete' && !isPrewarmMode && !initialMetaDispatched && !initialErrorReported && !document.getElementById('bilibili-player') && activeLoadedVid) {
+                initialMetaDispatched = true;
+                fetchVideoMeta(activeLoadedVid, activeLoadedP, initialReqId).catch((err) => {
+                    if (err && err.isModalFatal) {
+                        initialErrorReported = true;
+                        stopWebScreenWatcher();
+                        postModalError(initialReqId, err.message, err.redirectUrl);
+                    }
+                });
             }
             if (webScreenWatcher) return;
             webScreenWatcher = new MutationObserver(() => {
                 if (webScreenRaf) return;
                 webScreenRaf = requestAnimationFrame(() => {
                     webScreenRaf = 0;
+                    if (tryEarlyInitialStateCheck()) return;
                     if (ensureWebFullscreen()) {
                         stopWebScreenWatcher();
                         onBootstrapReady();
@@ -268,21 +280,33 @@
         }
 
         let bootstrapNotified = false;
+        let initialMetaDispatched = false;
+        let initialErrorReported = false;
+
+        function tryEarlyInitialStateCheck() {
+            if (initialErrorReported) return true;
+            if (initialMetaDispatched) return false;
+            const initMeta = extractInitialStateMeta();
+            if (!initMeta) return false;
+            initialMetaDispatched = true;
+            postVideoMetaToParent(initMeta, isPrewarmMode ? 0 : initialReqId);
+            if (!isPrewarmMode && isRedirectRestricted(initMeta.redirect_url)) {
+                initialErrorReported = true;
+                stopWebScreenWatcher();
+                postModalError(initialReqId, '该内容为番剧或课程视频，请前往原页观看', initMeta.redirect_url);
+                return true;
+            }
+            return false;
+        }
+
         function onBootstrapReady() {
-            if (bootstrapNotified) return;
+            if (bootstrapNotified || initialErrorReported) return;
             bootstrapNotified = true;
             try {
                 window.dispatchEvent(new Event('resize'));
             } catch (e) {}
 
-            const initMeta = extractInitialStateMeta();
-            if (initMeta) {
-                postVideoMetaToParent(initMeta, isPrewarmMode ? 0 : initialReqId);
-                if (!isPrewarmMode && isRedirectRestricted(initMeta.redirect_url)) {
-                    postModalError(initialReqId, '该内容为番剧或课程视频，请前往原页观看', initMeta.redirect_url);
-                    return;
-                }
-            }
+            if (tryEarlyInitialStateCheck()) return;
 
             if (isPrewarmMode) {
                 document.querySelectorAll('video').forEach(enforceSilentPause);
@@ -291,9 +315,11 @@
                     vid: activeLoadedVid
                 });
             } else {
-                if (!initMeta && activeLoadedVid) {
+                if (!initialMetaDispatched && activeLoadedVid) {
+                    initialMetaDispatched = true;
                     fetchVideoMeta(activeLoadedVid, activeLoadedP, initialReqId).catch((err) => {
                         if (err && err.isModalFatal) {
+                            initialErrorReported = true;
                             postModalError(initialReqId, err.message, err.redirectUrl);
                         }
                     });
@@ -433,7 +459,12 @@
             }
         }
 
-        function handleLoadVideo({ vid, p, embedUrl, reqId, aid, cid, title }) {
+        function fallbackNavigate(url) {
+            postToParent({ type: 'BILI_MODAL_NAVIGATING' });
+            location.replace(url);
+        }
+
+        function handleLoadVideo({ vid, bvid, p, embedUrl, reqId, aid, cid, title }) {
             // 切换前先回传上一个视频的观看进度
             reportCurrentProgress(true);
 
@@ -477,11 +508,12 @@
 
             const biliPlayer = pageWin.player;
             if (biliPlayer && typeof biliPlayer.reload === 'function' && vid) {
+                const resolvedBvid = bvid && /^BV/i.test(bvid) ? bvid : /^BV/i.test(vid) ? vid : '';
                 const metaPromise =
                     aid && cid
                         ? Promise.resolve({
                               aid,
-                              bvid: vid,
+                              bvid: resolvedBvid,
                               cid,
                               p: Math.max(1, Number(targetP) || 1),
                               title: title || ''
@@ -491,9 +523,10 @@
                 metaPromise
                     .then((meta) => {
                         if (switchToken !== activeGateToken) return;
+                        const pathVid = meta.bvid || (meta.aid ? `av${meta.aid}` : vid);
                         try {
                             const nextPath =
-                                meta.p > 1 ? `/video/${meta.bvid}/?p=${encodeURIComponent(meta.p)}` : `/video/${meta.bvid}/`;
+                                meta.p > 1 ? `/video/${pathVid}/?p=${encodeURIComponent(meta.p)}` : `/video/${pathVid}/`;
                             history.replaceState(null, '', nextPath);
                             if (meta.title) document.title = `${meta.title}_哔哩哔哩_bilibili`;
                         } catch (e) {}
@@ -502,12 +535,15 @@
                         activeLoadedVid = '';
                         activeLoadedP = '';
 
-                        biliPlayer.reload({
+                        const reloadOpts = {
                             aid: meta.aid,
-                            bvid: meta.bvid,
                             cid: meta.cid,
                             p: meta.p
-                        });
+                        };
+                        if (meta.bvid && /^BV/i.test(meta.bvid)) {
+                            reloadOpts.bvid = meta.bvid;
+                        }
+                        biliPlayer.reload(reloadOpts);
 
                         const waitStart = Date.now();
                         const srcCheckTimer = setInterval(() => {
@@ -530,12 +566,12 @@
                             );
                             if (swapped) {
                                 clearInterval(srcCheckTimer);
-                                activeLoadedVid = meta.bvid;
+                                activeLoadedVid = pathVid;
                                 activeLoadedP = meta.p > 1 ? String(meta.p) : '';
                                 waitForStableFrame(reqId);
                             } else if (Date.now() - waitStart >= 2500) {
                                 clearInterval(srcCheckTimer);
-                                location.replace(targetEmbedUrl);
+                                fallbackNavigate(targetEmbedUrl);
                             }
                         }, 60);
                     })
@@ -545,13 +581,13 @@
                                 postModalError(reqId, err.message, err.redirectUrl);
                                 return;
                             }
-                            location.replace(targetEmbedUrl);
+                            fallbackNavigate(targetEmbedUrl);
                         }
                     });
                 return;
             }
 
-            location.replace(targetEmbedUrl);
+            fallbackNavigate(targetEmbedUrl);
         }
 
         function handlePauseModal() {
@@ -717,9 +753,10 @@
                                         configurable: true,
                                         value: self.responseType === 'json' ? mock.obj : mock.text
                                     });
-                                    self.dispatchEvent(new Event('readystatechange'));
-                                    self.dispatchEvent(new Event('load'));
-                                    self.dispatchEvent(new Event('loadend'));
+                                    const EvtCtor = typeof pageWin.Event === 'function' ? pageWin.Event : Event;
+                                    self.dispatchEvent(new EvtCtor('readystatechange'));
+                                    self.dispatchEvent(new EvtCtor('load'));
+                                    self.dispatchEvent(new EvtCtor('loadend'));
                                 } catch (err) {}
                             }, 0);
                             return;
@@ -892,6 +929,7 @@
         let prevHtmlOverflow = '';
         let prevHtmlPaddingRight = '';
         let currentReqId = 0;
+        let lastEscPopoverCloseAt = 0;
         let loadingFallbackTimer = null;
         let idleReclaimTimer = null;
         const IDLE_RECLAIM_MS = 8 * 60 * 1000;
@@ -1511,8 +1549,10 @@
                 e.preventDefault();
                 if (modalFavPopover && modalFavPopover.classList.contains('is-open')) {
                     modalFavPopover.classList.remove('is-open');
+                    lastEscPopoverCloseAt = Date.now();
                     return;
                 }
+                if (Date.now() - lastEscPopoverCloseAt < 120) return;
                 closeModal();
             });
 
@@ -1530,7 +1570,7 @@
             function buildOriginUrlWithProgress(baseUrl) {
                 if (!baseUrl) return '';
                 const key = (currentVideoCtx.bvid || currentVideoCtx.vid || '').toLowerCase();
-                const savedProg = key ? localProgressMap.get(key) : null;
+                const savedProg = key && (currentVideoCtx.p || 1) === 1 ? localProgressMap.get(key) : null;
                 const sec = Math.floor(currentVideoCtx.currentTime || (savedProg && savedProg.currentTime) || 0);
                 if (sec < 5) return baseUrl;
                 try {
@@ -1562,6 +1602,7 @@
                 if (!currentVideoCtx.bvid || nextP === currentVideoCtx.p) return;
                 const pageObj = currentVideoCtx.pages[nextP - 1];
                 currentVideoCtx.p = nextP;
+                currentVideoCtx.currentTime = 0;
 
                 const cleanBase = `${VIDEO_ORIGIN}/video/${currentVideoCtx.bvid}/`;
                 currentCleanUrl = nextP > 1 ? `${cleanBase}?p=${nextP}` : cleanBase;
@@ -1664,7 +1705,7 @@
             } catch (e) {}
         }
 
-        let favListLoading = false;
+        let favListLoadingReqId = 0;
 
         async function handleToggleLike() {
             const csrf = getCookie('bili_jct');
@@ -1771,11 +1812,26 @@
             if (!modalFavPopover || !modalFavBtn) return;
             const actionsEl = modalFavBtn.parentElement;
             if (!actionsEl) return;
-            const actionsWidth = actionsEl.offsetWidth || 260;
             const popWidth = 240;
+            if (modalDialog && typeof modalDialog.getBoundingClientRect === 'function') {
+                const dialogRect = modalDialog.getBoundingClientRect();
+                const actionsRect = actionsEl.getBoundingClientRect();
+                const btnRect = modalFavBtn.getBoundingClientRect();
+                if (dialogRect.width > 0 && actionsRect.width > 0) {
+                    const btnCenterInDialog = btnRect.left - dialogRect.left + btnRect.width / 2;
+                    const minInDialog = 8;
+                    const maxInDialog = Math.max(minInDialog, dialogRect.width - popWidth - 8);
+                    const leftInDialog = Math.min(maxInDialog, Math.max(minInDialog, Math.round(btnCenterInDialog - popWidth / 2)));
+                    const leftInActions = Math.round(leftInDialog - (actionsRect.left - dialogRect.left));
+                    modalFavPopover.style.left = `${leftInActions}px`;
+                    modalFavPopover.style.right = 'auto';
+                    return;
+                }
+            }
+            const actionsWidth = actionsEl.offsetWidth || 260;
             const btnCenter = modalFavBtn.offsetLeft + modalFavBtn.offsetWidth / 2;
             const idealLeft = Math.round(btnCenter - popWidth / 2);
-            const maxLeft = Math.max(0, actionsWidth - popWidth);
+            const maxLeft = actionsWidth - popWidth;
             const clampedLeft = Math.min(maxLeft, Math.max(-80, idealLeft));
             modalFavPopover.style.left = `${clampedLeft}px`;
             modalFavPopover.style.right = 'auto';
@@ -1786,7 +1842,7 @@
                 modalFavPopover.classList.remove('is-open');
                 return;
             }
-            if (favListLoading) return;
+            if (favListLoadingReqId === currentReqId && currentReqId > 0) return;
             const csrf = getCookie('bili_jct');
             const uid = getCookie('DedeUserID');
             if (!csrf || !uid) {
@@ -1803,7 +1859,7 @@
                 return;
             }
 
-            favListLoading = true;
+            favListLoadingReqId = snap.reqId;
             positionFavPopover();
             modalFavPopover.innerHTML = '<div class="bili-fav-pop-title">正在加载收藏夹...</div>';
             modalFavPopover.classList.add('is-open');
@@ -1892,7 +1948,9 @@
                     modalFavPopover.innerHTML = '<div class="bili-fav-pop-title">收藏夹加载失败</div>';
                 }
             } finally {
-                favListLoading = false;
+                if (favListLoadingReqId === snap.reqId) {
+                    favListLoadingReqId = 0;
+                }
             }
         }
 
@@ -2082,6 +2140,7 @@
             idleReclaimTimer = null;
             pauseSearchPagePreviews();
             modalFavPopover.classList.remove('is-open');
+            favListLoadingReqId = 0;
             if (modalLikeBtn) modalLikeBtn.disabled = false;
             if (modalToviewBtn) modalToviewBtn.disabled = false;
 
@@ -2164,6 +2223,7 @@
             hydrateModalRelation(vid, reqId);
             dispatchLoadToIframe({
                 vid,
+                bvid: currentVideoCtx.bvid || '',
                 p: p || '',
                 aid: dispatchAid,
                 cid: dispatchCid,
@@ -2178,6 +2238,7 @@
             clearTimeout(loadingFallbackTimer);
             currentReqId++;
             modalFavPopover.classList.remove('is-open');
+            favListLoadingReqId = 0;
             if (modalLikeBtn) modalLikeBtn.disabled = false;
             if (modalToviewBtn) modalToviewBtn.disabled = false;
 
@@ -2404,7 +2465,21 @@
         const cardObserver = new MutationObserver((mutations) => {
             if (!isEnabled) return;
             for (let i = 0; i < mutations.length; i++) {
-                const added = mutations[i].addedNodes;
+                const m = mutations[i];
+                if (m.type === 'attributes') {
+                    const target = m.target;
+                    if (
+                        target &&
+                        target.nodeType === 1 &&
+                        target !== modalBackdrop &&
+                        !(modalBackdrop && modalBackdrop.contains(target))
+                    ) {
+                        const parentCard = target.closest ? target.closest('.bili-video-card, .video-list-item') : null;
+                        if (parentCard) pendingCards.add(parentCard);
+                    }
+                    continue;
+                }
+                const added = m.addedNodes;
                 for (let j = 0; j < added.length; j++) {
                     collectCardsFromNode(added[j]);
                 }
@@ -2425,7 +2500,12 @@
             if (!isEnabled) return;
             scanCardsForProgress();
             if (document.body) {
-                cardObserver.observe(document.body, { childList: true, subtree: true });
+                cardObserver.observe(document.body, {
+                    childList: true,
+                    subtree: true,
+                    attributes: true,
+                    attributeFilter: ['href']
+                });
             }
         }
 
@@ -2488,6 +2568,7 @@
                     e.preventDefault();
                     if (modalFavPopover && modalFavPopover.classList.contains('is-open')) {
                         modalFavPopover.classList.remove('is-open');
+                        lastEscPopoverCloseAt = Date.now();
                         return;
                     }
                     closeModal();
@@ -2501,6 +2582,8 @@
             if (!activeIframe || e.source !== activeIframe.contentWindow) return;
             if (e.data.type === 'BILI_MODAL_PREWARM_READY') {
                 isPrewarmReady = true;
+            } else if (e.data.type === 'BILI_MODAL_NAVIGATING') {
+                isPrewarmReady = false;
             } else if (e.data.type === 'BILI_MODAL_META') {
                 if (e.data.meta) {
                     setCachedVideoMeta(e.data.vid || e.data.meta.bvid, e.data.meta);
@@ -2512,7 +2595,7 @@
                     }
                 }
             } else if (e.data.type === 'BILI_MODAL_ERROR') {
-                if (!e.data.reqId || e.data.reqId === currentReqId) {
+                if (e.data.reqId && e.data.reqId === currentReqId) {
                     showLoadingError(e.data.message, e.data.redirectUrl);
                 }
             } else if (e.data.type === 'BILI_MODAL_FRAME_READY') {
@@ -2544,6 +2627,7 @@
             } else if (e.data.type === 'BILI_MODAL_CLOSE') {
                 if (modalFavPopover && modalFavPopover.classList.contains('is-open')) {
                     modalFavPopover.classList.remove('is-open');
+                    lastEscPopoverCloseAt = Date.now();
                     return;
                 }
                 closeModal();
