@@ -1327,8 +1327,6 @@
         let lastEscPopoverCloseAt = 0;
         let loadingSlowTimer = null;
         let loadingFallbackTimer = null;
-        let idleReclaimTimer = null;
-        const IDLE_RECLAIM_MS = 8 * 60 * 1000;
 
         // 轻量视频元数据缓存（上限 100 条，消除重复 /x/web-interface/view 请求）+ 冷启动并行拉取去重池
         const VIDEO_META_CACHE_LIMIT = 100;
@@ -2608,34 +2606,6 @@
             }
         }
 
-        function positionActionPopover(popoverEl, btnEl, popWidth) {
-            if (!popoverEl || !btnEl) return;
-            const actionsEl = btnEl.parentElement;
-            if (!actionsEl) return;
-            if (modalDialog && typeof modalDialog.getBoundingClientRect === 'function') {
-                const dialogRect = modalDialog.getBoundingClientRect();
-                const actionsRect = actionsEl.getBoundingClientRect();
-                const btnRect = btnEl.getBoundingClientRect();
-                if (dialogRect.width > 0 && actionsRect.width > 0) {
-                    const btnCenterInDialog = btnRect.left - dialogRect.left + btnRect.width / 2;
-                    const minInDialog = 8;
-                    const maxInDialog = Math.max(minInDialog, dialogRect.width - popWidth - 8);
-                    const leftInDialog = Math.min(maxInDialog, Math.max(minInDialog, Math.round(btnCenterInDialog - popWidth / 2)));
-                    const leftInActions = Math.round(leftInDialog - (actionsRect.left - dialogRect.left));
-                    popoverEl.style.left = `${leftInActions}px`;
-                    popoverEl.style.right = 'auto';
-                    return;
-                }
-            }
-            const actionsWidth = actionsEl.offsetWidth || 260;
-            const btnCenter = btnEl.offsetLeft + btnEl.offsetWidth / 2;
-            const idealLeft = Math.round(btnCenter - popWidth / 2);
-            const maxLeft = actionsWidth - popWidth;
-            const clampedLeft = Math.min(maxLeft, Math.max(-80, idealLeft));
-            popoverEl.style.left = `${clampedLeft}px`;
-            popoverEl.style.right = 'auto';
-        }
-
         function handleToggleCoinPopover() {
             if (!modalCoinPopover) return;
             if (modalCoinPopover.classList.contains('is-open')) {
@@ -2934,8 +2904,6 @@
             clearLoadingTimers();
             clearHoverPrewarmTimer();
             clearActivatePrewarmTimer();
-            clearTimeout(idleReclaimTimer);
-            idleReclaimTimer = null;
             stopPrewarmObserver();
             isPrewarmReady = false;
             prewarmStarted = false;
@@ -3138,8 +3106,6 @@
 
         function openModal({ vid, p, t, cleanUrl, embedUrl, title, author, authorUrl, cover }) {
             ensureModalDom();
-            clearTimeout(idleReclaimTimer);
-            idleReclaimTimer = null;
             pauseSearchPagePreviews();
             closeAnyOpenActionPopover();
             favListLoadingReqId = 0;
@@ -3204,7 +3170,10 @@
             const targetKey = buildTargetKey(vid, p);
             const hasFirstFrameReady = Boolean(!isColdBoot && readyFirstFrameKey && readyFirstFrameKey === targetKey);
             if (modalCoverBgEl) {
-                modalCoverBgEl.style.backgroundImage = cover ? `url("${cover.replace(/"/g, '\\"')}")` : 'none';
+                modalCoverBgEl.style.backgroundImage = 'none';
+                if (cover) {
+                    modalCoverBgEl.style.backgroundImage = `url("${cover.replace(/"/g, '\\"')}")`;
+                }
             }
             if (hasFirstFrameReady && !cachedRedirectUrl) {
                 clearLoadingTimers();
@@ -3295,18 +3264,13 @@
             }
             currentCleanUrl = '';
             fallbackRedirectUrl = '';
+            if (modalCoverBgEl) {
+                modalCoverBgEl.style.backgroundImage = 'none';
+            }
 
             if (closingSnap.vid) {
                 emitBridgeEvent(INLINE_PLAYER_EVENTS.CLOSE, closingSnap);
             }
-
-            clearTimeout(idleReclaimTimer);
-            idleReclaimTimer = setTimeout(() => {
-                idleReclaimTimer = null;
-                if (!modalBackdrop || !modalBackdrop.open) {
-                    destroyIframe();
-                }
-            }, IDLE_RECLAIM_MS);
         }
 
         let toastTimer = null;
@@ -3436,11 +3400,40 @@
             return { title, author, authorUrl, cover };
         }
 
+        function sendBackgroundPreload(parsed, meta) {
+            if (!parsed || !meta || !meta.aid || !meta.cid) return;
+            if (meta.redirect_url && /\/(bangumi|cheese)\//i.test(meta.redirect_url)) return;
+            if (!isEnabled || !activeIframe || !isPrewarmReady || (modalBackdrop && modalBackdrop.open)) return;
+            const targetPreloadKey = buildTargetKey(parsed.vid, parsed.p);
+            if (readyFirstFrameKey && targetPreloadKey === readyFirstFrameKey) return;
+            const targetPNum = Math.max(1, Number(parsed.p) || 1);
+            const pageObj =
+                Array.isArray(meta.pages) && meta.pages.length
+                    ? meta.pages[targetPNum - 1] || meta.pages[0]
+                    : null;
+            const targetCid = (pageObj && pageObj.cid) || meta.cid;
+            try {
+                readyFirstFrameKey = '';
+                activeIframe.contentWindow.postMessage(
+                    {
+                        type: 'BILI_MODAL_PRELOAD_VIDEO',
+                        vid: parsed.vid,
+                        bvid: meta.bvid || '',
+                        p: parsed.p || '',
+                        aid: meta.aid,
+                        cid: targetCid,
+                        title: meta.title || ''
+                    },
+                    VIDEO_ORIGIN
+                );
+            } catch (err) {}
+        }
+
         // 悬停意图预热（Hover-Intent）：
         // 1) 未创建常驻实例前：停留满 280ms 静默预热播放器实例；
-        // 2) 已有常驻实例后：停留满 250ms 静默预拉取元数据并让后台播放器预载视频首帧（静音暂停+拦截历史心跳），点击 <50ms 瞬开
+        // 2) 已有常驻实例后：停留满 160ms 静默预拉取元数据并让后台播放器预载视频首帧（静音暂停+拦截历史心跳），点击 <50ms 瞬开
         const HOVER_INTENT_MS = 280;
-        const HOVER_STREAM_PRELOAD_MS = 250;
+        const HOVER_STREAM_PRELOAD_MS = 160;
         document.addEventListener(
             'pointerover',
             (e) => {
@@ -3476,37 +3469,52 @@
                         hoverPrewarmTimer = null;
                         if (!isEnabled || !activeIframe || !isPrewarmReady || (modalBackdrop && modalBackdrop.open)) return;
                         const meta = await prefetchVideoMeta(parsed.vid);
-                        if (!meta || !meta.aid || !meta.cid) return;
-                        if (meta.redirect_url && /\/(bangumi|cheese)\//i.test(meta.redirect_url)) return;
-                        if (!isEnabled || !activeIframe || !isPrewarmReady || (modalBackdrop && modalBackdrop.open)) return;
                         if (hoverCandidateCard !== card) return;
-                        const targetPNum = Math.max(1, Number(parsed.p) || 1);
-                        const pageObj =
-                            Array.isArray(meta.pages) && meta.pages.length
-                                ? meta.pages[targetPNum - 1] || meta.pages[0]
-                                : null;
-                        const targetCid = (pageObj && pageObj.cid) || meta.cid;
-                        const targetPreloadKey = buildTargetKey(parsed.vid, parsed.p);
-                        if (readyFirstFrameKey && targetPreloadKey === readyFirstFrameKey) return;
-                        try {
-                            readyFirstFrameKey = '';
-                            activeIframe.contentWindow.postMessage(
-                                {
-                                    type: 'BILI_MODAL_PRELOAD_VIDEO',
-                                    vid: parsed.vid,
-                                    bvid: meta.bvid || '',
-                                    p: parsed.p || '',
-                                    aid: meta.aid,
-                                    cid: targetCid,
-                                    title: meta.title || ''
-                                },
-                                VIDEO_ORIGIN
-                            );
-                        } catch (err) {}
+                        sendBackgroundPreload(parsed, meta);
                     }, HOVER_STREAM_PRELOAD_MS);
                 }
             },
             { passive: true }
+        );
+
+        // 左键按下抢跑（pointerdown 比 click 早 80~120ms）：提前发出 /view 与后台切流，松手打开弹窗时直接衔接已发出的流
+        document.addEventListener(
+            'pointerdown',
+            (e) => {
+                if (!isEnabled) return;
+                if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+                if (modalBackdrop && (modalBackdrop.open || modalBackdrop.contains(e.target))) return;
+                if (
+                    e.target &&
+                    e.target.closest &&
+                    e.target.closest('button, .bili-watch-later, .bili-watch-later--pip, [class*="watch-later"], [class*="watchlater"]')
+                ) {
+                    return;
+                }
+                const anchor = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+                if (!anchor) return;
+                const parsed = parseVideoHref(anchor.getAttribute('href'));
+                if (!parsed) return;
+                if (!anchor.closest('.bili-video-card, .video-list-item')) return;
+
+                clearHoverPrewarmTimer();
+                ensurePreconnectHints();
+                const cached = getCachedVideoMeta(parsed.vid);
+                if (activeIframe && isPrewarmReady) {
+                    if (cached) {
+                        sendBackgroundPreload(parsed, cached);
+                    } else {
+                        prefetchVideoMeta(parsed.vid).then((meta) => {
+                            if (meta && !(modalBackdrop && modalBackdrop.open)) {
+                                sendBackgroundPreload(parsed, meta);
+                            }
+                        });
+                    }
+                } else if (!cached) {
+                    prefetchVideoMeta(parsed.vid);
+                }
+            },
+            { passive: true, capture: true }
         );
 
         document.addEventListener(
