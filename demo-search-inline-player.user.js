@@ -3014,20 +3014,16 @@
                     document.addEventListener('visibilitychange', onVisible);
                     return;
                 }
-                // 让路首屏 1.5 秒后再等浏览器空闲，悄悄预热纯播放器空壳（零视频流量、不抢首屏）
+                // 避开搜索页最忙的前 400ms 后即并行启动纯播放器空壳预热（无需死等整页图片 load）
                 setTimeout(() => {
                     if (!isEnabled || !isPrewarmEnabled || prewarmStarted || activeIframe) return;
-                    if (typeof window.requestIdleCallback === 'function') {
-                        window.requestIdleCallback(run, { timeout: 2000 });
-                    } else {
-                        run();
-                    }
-                }, 1500);
+                    run();
+                }, 400);
             };
-            if (document.readyState === 'complete') {
-                waitIdleThenRun();
+            if (document.readyState === 'loading') {
+                document.addEventListener('DOMContentLoaded', waitIdleThenRun, { once: true });
             } else {
-                window.addEventListener('load', waitIdleThenRun, { once: true });
+                waitIdleThenRun();
             }
         }
 
