@@ -1292,11 +1292,12 @@
                     flex-direction: column;
                     box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
                     border: 1px solid rgba(255, 255, 255, 0.12);
-                    transition: width 0.2s ease, height 0.2s ease, border-radius 0.2s ease;
+                    contain: layout style;
+                    transform-origin: center center;
                 }
                 #bili-modal-dialog.is-resizing {
-                    transition: none !important;
                     user-select: none;
+                    will-change: width, height;
                 }
                 #bili-modal-dialog.is-resizing #bili-modal-iframe-wrap {
                     pointer-events: none;
@@ -1818,6 +1819,8 @@
             const modalResizeHandle = modalBackdrop.querySelector('#bili-modal-resize-handle');
             const modalResizeBadge = modalBackdrop.querySelector('#bili-modal-resize-badge');
             let resizeNotifyFallbackTimer = null;
+            let flipAnimRaf = 0;
+            let flipAnimEndTimer = null;
 
             function notifyIframeResize() {
                 if (activeIframe && activeIframe.contentWindow) {
@@ -1827,16 +1830,57 @@
                 }
             }
 
-            function applyModalSizeState(triggerResizeNotify) {
+            function clearFlipAnimation() {
+                if (flipAnimRaf) {
+                    cancelAnimationFrame(flipAnimRaf);
+                    flipAnimRaf = 0;
+                }
+                if (flipAnimEndTimer) {
+                    clearTimeout(flipAnimEndTimer);
+                    flipAnimEndTimer = null;
+                }
+                modalDialog.style.transition = '';
+                modalDialog.style.transform = '';
+                modalDialog.style.willChange = '';
+            }
+
+            function applyModalSizeState(animateFlip) {
+                const shouldFlip = Boolean(animateFlip && modalBackdrop.open && !modalBackdrop.classList.contains('is-prewarming'));
+                const beforeRect = shouldFlip ? modalDialog.getBoundingClientRect() : null;
+                if (shouldFlip) clearFlipAnimation();
+
                 modalDialog.style.setProperty('--bili-modal-scale', String(windowScale));
                 modalBackdrop.classList.toggle('is-expanded', isExpanded);
                 modalDialog.classList.toggle('is-expanded', isExpanded);
                 modalExpandBtn.textContent = isExpanded ? '🗗' : '⛶';
                 modalExpandBtn.title = isExpanded ? `还原窗口 (${Math.round(windowScale)}%)` : '铺满窗口';
                 if (modalResizeBadge) modalResizeBadge.textContent = `${Math.round(windowScale)}%`;
-                if (triggerResizeNotify) {
+
+                if (shouldFlip && beforeRect && beforeRect.width > 0 && beforeRect.height > 0) {
+                    const afterRect = modalDialog.getBoundingClientRect();
+                    if (afterRect.width > 0 && afterRect.height > 0) {
+                        const sx = beforeRect.width / afterRect.width;
+                        const sy = beforeRect.height / afterRect.height;
+                        if (Math.abs(sx - 1) > 0.005 || Math.abs(sy - 1) > 0.005) {
+                            modalDialog.style.willChange = 'transform';
+                            modalDialog.style.transition = 'none';
+                            modalDialog.style.transform = `scale(${sx}, ${sy})`;
+                            // 强制提交首帧倒置变换，下一帧纯 GPU 合成过渡到目标尺寸（iframe 零重复回流）
+                            void modalDialog.offsetWidth;
+                            flipAnimRaf = requestAnimationFrame(() => {
+                                flipAnimRaf = 0;
+                                modalDialog.style.transition = 'transform 0.22s cubic-bezier(0.22, 1, 0.36, 1)';
+                                modalDialog.style.transform = 'scale(1, 1)';
+                                flipAnimEndTimer = setTimeout(() => {
+                                    clearFlipAnimation();
+                                    notifyIframeResize();
+                                }, 230);
+                            });
+                            return;
+                        }
+                    }
                     clearTimeout(resizeNotifyFallbackTimer);
-                    resizeNotifyFallbackTimer = setTimeout(notifyIframeResize, 240);
+                    resizeNotifyFallbackTimer = setTimeout(notifyIframeResize, 60);
                 }
             }
 
@@ -1905,25 +1949,42 @@
                 let activePointerId = null;
                 let cornerOffsetX = 0;
                 let cornerOffsetY = 0;
+                let dragRaf = 0;
+                let pendingClientX = 0;
+                let pendingClientY = 0;
 
-                const onResizePointerMove = (e) => {
-                    if (activePointerId === null || e.pointerId !== activePointerId) return;
+                const flushCornerResize = () => {
+                    dragRaf = 0;
+                    if (activePointerId === null) return;
                     const vw = window.innerWidth || 1;
                     const vh = window.innerHeight || 1;
-                    const targetRight = e.clientX + cornerOffsetX;
-                    const targetBottom = e.clientY + cornerOffsetY;
+                    const targetRight = pendingClientX + cornerOffsetX;
+                    const targetBottom = pendingClientY + cornerOffsetY;
                     const desiredW = Math.max(480, (targetRight - vw / 2) * 2);
                     const desiredH = Math.max(340, (targetBottom - vh / 2) * 2);
                     const scaleFromH = (desiredH / vh) * 100;
                     const scaleFromW = (((desiredW * 9) / 16 + 40) / vh) * 100;
                     const rawScale = (scaleFromH + scaleFromW) / 2;
-                    windowScale = Math.min(MAX_WINDOW_SCALE, Math.max(MIN_WINDOW_SCALE, Math.round(rawScale * 2) / 2));
+                    windowScale = Math.min(MAX_WINDOW_SCALE, Math.max(MIN_WINDOW_SCALE, Number(rawScale.toFixed(2))));
                     applyModalSizeState(false);
+                };
+
+                const onResizePointerMove = (e) => {
+                    if (activePointerId === null || e.pointerId !== activePointerId) return;
+                    pendingClientX = e.clientX;
+                    pendingClientY = e.clientY;
+                    if (!dragRaf) {
+                        dragRaf = requestAnimationFrame(flushCornerResize);
+                    }
                 };
 
                 const finishCornerResize = (e) => {
                     if (activePointerId === null) return;
                     if (e && e.pointerId !== undefined && e.pointerId !== activePointerId) return;
+                    if (dragRaf) {
+                        cancelAnimationFrame(dragRaf);
+                        dragRaf = 0;
+                    }
                     try {
                         if (modalResizeHandle.hasPointerCapture(activePointerId)) {
                             modalResizeHandle.releasePointerCapture(activePointerId);
@@ -1945,6 +2006,7 @@
                     if (e.button !== 0 || isExpanded) return;
                     e.preventDefault();
                     e.stopPropagation();
+                    clearFlipAnimation();
                     const rect = modalDialog.getBoundingClientRect();
                     cornerOffsetX = rect.right - e.clientX;
                     cornerOffsetY = rect.bottom - e.clientY;
@@ -1970,11 +2032,10 @@
                 });
             }
 
-            // 缩放动画（0.2s width/height transition）结束后通知 iframe 重算播放器画布与弹幕轨道密度
+            // FLIP GPU 缩放动画结束时立即清理并通知 iframe 重算播放器画布与弹幕轨道密度
             modalDialog.addEventListener('transitionend', (e) => {
-                if (e.target !== modalDialog) return;
-                if (e.propertyName !== 'width' && e.propertyName !== 'height') return;
-                clearTimeout(resizeNotifyFallbackTimer);
+                if (e.target !== modalDialog || e.propertyName !== 'transform') return;
+                clearFlipAnimation();
                 notifyIframeResize();
             });
 
