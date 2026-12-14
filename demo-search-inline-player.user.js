@@ -837,13 +837,39 @@
                         }
                         waitForStableFrame(reqToPromote);
                     } else {
-                        // 纯后台静默预载完成：强制静音停在首帧，等待点击瞬开
+                        // 纯后台静默预载完成：强制静音停在首帧，等真正解码出第一帧后通知父页可直接零遮罩瞬开
+                        const notifyPreloadReady = () => {
+                            if (preloadToken !== activeGateToken) return;
+                            postToParent({
+                                type: 'BILI_MODAL_PRELOAD_READY',
+                                vid: pathVid,
+                                rawVid: vid,
+                                p: targetPNum > 1 ? String(targetPNum) : ''
+                            });
+                        };
                         document.querySelectorAll('video').forEach((el) => {
                             enforceSilentPause(el);
                             try {
                                 if (el.currentTime > 0.2) el.currentTime = 0;
                             } catch (err) {}
                         });
+                        const targetV = document.querySelector('#bilibili-player video');
+                        if (targetV && targetV.readyState >= 2 && targetV.videoWidth > 0) {
+                            notifyPreloadReady();
+                        } else if (targetV) {
+                            const onFirstFrame = () => {
+                                targetV.removeEventListener('loadeddata', onFirstFrame);
+                                targetV.removeEventListener('canplay', onFirstFrame);
+                                if (preloadToken !== activeGateToken) return;
+                                enforceSilentPause(targetV);
+                                try {
+                                    if (targetV.currentTime > 0.2) targetV.currentTime = 0;
+                                } catch (err) {}
+                                if (targetV.videoWidth > 0) notifyPreloadReady();
+                            };
+                            targetV.addEventListener('loadeddata', onFirstFrame, { once: true });
+                            targetV.addEventListener('canplay', onFirstFrame, { once: true });
+                        }
                     }
                 } else if (Date.now() - waitStart >= 2500) {
                     const fallbackUrl = promotedPreloadEmbedUrl;
@@ -1254,6 +1280,7 @@
         let isPrewarmReady = false;
         let prewarmStarted = false;
         let prewarmingTargetKey = '';
+        let readyFirstFrameKey = '';
         let activatePrewarmTimer = null;
         let hoverPrewarmTimer = null;
         let hoverCandidateCard = null;
@@ -2889,6 +2916,7 @@
             isPrewarmReady = false;
             prewarmStarted = false;
             prewarmingTargetKey = '';
+            readyFirstFrameKey = '';
             if (activeIframe) {
                 try {
                     activeIframe.src = 'about:blank';
@@ -3166,10 +3194,22 @@
             }
 
             const isColdBoot = !activeIframe || !isPrewarmReady;
+            const targetKey = buildTargetKey(vid, p);
+            const hasFirstFrameReady = Boolean(!isColdBoot && readyFirstFrameKey && readyFirstFrameKey === targetKey);
             if (modalCoverBgEl) {
                 modalCoverBgEl.style.backgroundImage = cover ? `url("${cover.replace(/"/g, '\\"')}")` : 'none';
             }
-            showLoadingOverlay(reqId, !isColdBoot);
+            if (hasFirstFrameReady && !cachedRedirectUrl) {
+                clearLoadingTimers();
+                fallbackRedirectUrl = '';
+                if (modalLoadingEl) {
+                    modalLoadingEl.classList.remove('is-error', 'is-slow', 'is-hot-switch');
+                    modalLoadingEl.classList.add('is-hidden');
+                }
+            } else {
+                readyFirstFrameKey = '';
+                showLoadingOverlay(reqId, !isColdBoot);
+            }
 
             if (!modalBackdrop.open) {
                 savedScrollX = window.scrollX || document.documentElement.scrollLeft || 0;
@@ -3439,7 +3479,10 @@
                                 ? meta.pages[targetPNum - 1] || meta.pages[0]
                                 : null;
                         const targetCid = (pageObj && pageObj.cid) || meta.cid;
+                        const targetPreloadKey = buildTargetKey(parsed.vid, parsed.p);
+                        if (readyFirstFrameKey && targetPreloadKey === readyFirstFrameKey) return;
                         try {
+                            readyFirstFrameKey = '';
                             activeIframe.contentWindow.postMessage(
                                 {
                                     type: 'BILI_MODAL_PRELOAD_VIDEO',
@@ -3535,12 +3578,16 @@
             if (e.data.type === 'BILI_MODAL_PREWARM_READY') {
                 isPrewarmReady = true;
                 prewarmingTargetKey = '';
+            } else if (e.data.type === 'BILI_MODAL_PRELOAD_READY') {
+                const k = buildTargetKey(e.data.rawVid || e.data.vid, e.data.p);
+                if (k) readyFirstFrameKey = k;
             } else if (e.data.type === 'BILI_MODAL_PREWARM_ACTIVATED') {
                 clearActivatePrewarmTimer();
                 prewarmingTargetKey = '';
             } else if (e.data.type === 'BILI_MODAL_NAVIGATING') {
                 isPrewarmReady = false;
                 prewarmingTargetKey = '';
+                readyFirstFrameKey = '';
             } else if (e.data.type === 'BILI_MODAL_META') {
                 if (e.data.meta) {
                     setCachedVideoMeta(e.data.vid || e.data.meta.bvid, e.data.meta);
@@ -3560,6 +3607,7 @@
                 prewarmingTargetKey = '';
                 clearActivatePrewarmTimer();
                 if (e.data.reqId === currentReqId) {
+                    readyFirstFrameKey = buildTargetKey(currentVideoCtx.vid || e.data.vid, currentVideoCtx.p);
                     clearLoadingTimers();
                     if (modalLoadingEl) {
                         modalLoadingEl.classList.remove('is-error', 'is-slow');
