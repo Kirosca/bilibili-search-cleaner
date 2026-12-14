@@ -49,6 +49,8 @@
     const MODAL_QUERY_VAL = '1';
     const PREWARM_QUERY_KEY = 'bili_modal_prewarm';
     const PREWARM_QUERY_VAL = '1';
+    const SHELL_ONLY_QUERY_KEY = 'bili_modal_shell_only';
+    const SHELL_ONLY_QUERY_VAL = '1';
     const REQ_QUERY_KEY = 'bili_modal_req';
     const SEARCH_ORIGIN = 'https://search.bilibili.com';
     const VIDEO_ORIGIN = 'https://www.bilibili.com';
@@ -66,6 +68,7 @@
 
         let isModalEmbed = false;
         let initialPrewarm = false;
+        let initialShellOnly = false;
         try {
             const params = new URLSearchParams(location.search);
             if (params.get(MODAL_QUERY_KEY) === MODAL_QUERY_VAL) {
@@ -75,11 +78,12 @@
                 isModalEmbed = true;
             }
             initialPrewarm = params.get(PREWARM_QUERY_KEY) === PREWARM_QUERY_VAL;
+            initialShellOnly = initialPrewarm && params.get(SHELL_ONLY_QUERY_KEY) === SHELL_ONLY_QUERY_VAL;
         } catch (e) {}
 
         if (!isModalEmbed) return;
 
-        initPurePlayerMode(initialPrewarm);
+        initPurePlayerMode(initialPrewarm, initialShellOnly);
         return;
     }
 
@@ -111,16 +115,17 @@
     // -------------------------------------------------------------------------
     // 视频页 iframe 内部：网络降载 + 预热防污染 + player.reload 切流 + 进度回传
     // -------------------------------------------------------------------------
-    function initPurePlayerMode(initialPrewarm) {
+    function initPurePlayerMode(initialPrewarm, initialShellOnly) {
         const pageWin = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
         let isPrewarmMode = Boolean(initialPrewarm);
+        let isShellOnlyPrewarm = Boolean(initialPrewarm && initialShellOnly);
         let isPausedByModal = false;
         let isWaitingForReveal = !isPrewarmMode;
         let savedMutedBeforePause = null;
         let needRestoreMute = true;
         let activeGateToken = 0;
-        let activeLoadedVid = extractVidFromPath(location.pathname);
-        let activeLoadedP = new URLSearchParams(location.search).get('p') || '';
+        let activeLoadedVid = isShellOnlyPrewarm ? '' : extractVidFromPath(location.pathname);
+        let activeLoadedP = isShellOnlyPrewarm ? '' : new URLSearchParams(location.search).get('p') || '';
         let activePendingReqId = Number(new URLSearchParams(location.search).get(REQ_QUERY_KEY) || '0') || 0;
         let preloadingKey = '';
         let awaitingPreloadFirstFrame = false;
@@ -648,6 +653,7 @@
 
             clearActivePreload();
 
+            isShellOnlyPrewarm = false;
             isPrewarmMode = false;
             isPausedByModal = false;
             isWaitingForReveal = true;
@@ -799,6 +805,7 @@
             }
 
             clearActivePreload();
+            isShellOnlyPrewarm = false;
             isPrewarmMode = true;
             isPausedByModal = true;
             isWaitingForReveal = true;
@@ -1009,6 +1016,12 @@
                 /\/x\/click-interface\/click\/web\/h5/i,
                 /\/x\/report\//i
             ];
+            // 纯空壳预热阶段额外拦截音视频流与弹幕列表，只热播放器 JS/引擎/网页全屏骨架，零视频流量消耗
+            const SHELL_ONLY_PATTERNS = [
+                /\/x\/player\/(wbi\/)?playurl/i,
+                /\/x\/v2\/dm\//i,
+                /\.bilivideo\.(cn|com)\//i
+            ];
 
             function shouldBlockUrl(rawUrl) {
                 if (!rawUrl) return false;
@@ -1019,6 +1032,11 @@
                 if (isPrewarmMode) {
                     for (let i = 0; i < PREWARM_ONLY_PATTERNS.length; i++) {
                         if (PREWARM_ONLY_PATTERNS[i].test(urlStr)) return true;
+                    }
+                }
+                if (isShellOnlyPrewarm) {
+                    for (let i = 0; i < SHELL_ONLY_PATTERNS.length; i++) {
+                        if (SHELL_ONLY_PATTERNS[i].test(urlStr)) return true;
                     }
                 }
                 return false;
@@ -1254,7 +1272,7 @@
     function initSearchModalMode() {
         const hostWin = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
         const STORE_KEY_ENABLED = 'bili_demo_modal_player_enabled';
-        const STORE_KEY_PREWARM = 'bili_demo_modal_prewarm';
+        const STORE_KEY_PREWARM = 'bili_demo_modal_shell_prewarm_v2';
         const STORE_KEY_EXPANDED = 'bili_demo_modal_expanded';
         const STORE_KEY_WINDOW_SCALE = 'bili_demo_modal_scale';
         const DEFAULT_WINDOW_SCALE = 80;
@@ -1279,7 +1297,7 @@
         }
 
         let isEnabled = GM_getValue(STORE_KEY_ENABLED, true);
-        let isPrewarmEnabled = GM_getValue(STORE_KEY_PREWARM, false);
+        let isPrewarmEnabled = GM_getValue(STORE_KEY_PREWARM, true);
         let isExpanded = Boolean(GM_getValue(STORE_KEY_EXPANDED, false));
         let windowScale = Number(GM_getValue(STORE_KEY_WINDOW_SCALE, DEFAULT_WINDOW_SCALE));
         if (!Number.isFinite(windowScale)) windowScale = DEFAULT_WINDOW_SCALE;
@@ -1311,7 +1329,10 @@
 
         let isPrewarmReady = false;
         let prewarmStarted = false;
+        let prewarmStartedAt = 0;
+        let prewarmIsShellOnly = false;
         let prewarmingTargetKey = '';
+        let pendingLoadAfterPrewarm = null;
         let readyFirstFrameKey = '';
         let activatePrewarmTimer = null;
         let hoverPrewarmTimer = null;
@@ -1415,8 +1436,8 @@
                 menuIds.push(
                     GM_registerMenuCommand(
                         isPrewarmEnabled
-                            ? '└─ ⚡ 后台静默预热：已开启'
-                            : '└─ ⚡ 后台静默预热：已关闭（默认首次点击保活）',
+                            ? '└─ ⚡ 进页无感预热播放器外壳：已开启（零视频流量）'
+                            : '└─ ⚡ 进页无感预热播放器外壳：已关闭',
                         () => {
                             isPrewarmEnabled = !isPrewarmEnabled;
                             GM_setValue(STORE_KEY_PREWARM, isPrewarmEnabled);
@@ -1424,8 +1445,8 @@
                             registerMenus();
                             showToast(
                                 isPrewarmEnabled
-                                    ? '⚡ 已开启后台静默预热（下次进搜索页或立即预热）'
-                                    : '🧊 已关闭后台预热，改为首次点击时创建常驻实例'
+                                    ? '⚡ 已开启进页无感外壳预热（仅热播放器，不拉视频流）'
+                                    : '🧊 已关闭进页外壳预热，改为首次点击时创建播放器'
                             );
                         }
                     )
@@ -2907,7 +2928,10 @@
             stopPrewarmObserver();
             isPrewarmReady = false;
             prewarmStarted = false;
+            prewarmStartedAt = 0;
+            prewarmIsShellOnly = false;
             prewarmingTargetKey = '';
+            pendingLoadAfterPrewarm = null;
             readyFirstFrameKey = '';
             if (activeIframe) {
                 try {
@@ -2921,15 +2945,20 @@
             }
         }
 
-        function startPrewarmWithParsed(parsed) {
+        function startPrewarmWithParsed(parsed, shellOnly) {
             if (!isEnabled || prewarmStarted || activeIframe || !document.body || !parsed) return false;
             stopPrewarmObserver();
             clearHoverPrewarmTimer();
             ensurePreconnectHints();
             prewarmStarted = true;
-            prewarmingTargetKey = buildTargetKey(parsed.vid, parsed.p);
+            prewarmStartedAt = Date.now();
+            prewarmIsShellOnly = Boolean(shellOnly);
+            prewarmingTargetKey = prewarmIsShellOnly ? '' : buildTargetKey(parsed.vid, parsed.p);
             const prewarmUrl = new URL(parsed.embedUrl);
             prewarmUrl.searchParams.set(PREWARM_QUERY_KEY, PREWARM_QUERY_VAL);
+            if (prewarmIsShellOnly) {
+                prewarmUrl.searchParams.set(SHELL_ONLY_QUERY_KEY, SHELL_ONLY_QUERY_VAL);
+            }
             createPersistentIframe(prewarmUrl.toString());
             return true;
         }
@@ -2954,9 +2983,10 @@
 
         function startPrewarmIfPossible() {
             if (!isEnabled || !isPrewarmEnabled || prewarmStarted || activeIframe || !document.body) return false;
+            if (document.visibilityState && document.visibilityState !== 'visible') return false;
             const first = findFirstVideoForPrewarm();
             if (!first) return false;
-            return startPrewarmWithParsed(first);
+            return startPrewarmWithParsed(first, true);
         }
 
         function schedulePrewarm() {
@@ -2969,20 +2999,35 @@
                 });
                 if (document.body) {
                     prewarmObserver.observe(document.body, { childList: true, subtree: true });
-                    prewarmObserverTimer = setTimeout(() => stopPrewarmObserver(), 8000);
+                    prewarmObserverTimer = setTimeout(() => stopPrewarmObserver(), 10000);
                 }
             };
-            const trigger = () => {
-                if (typeof window.requestIdleCallback === 'function') {
-                    window.requestIdleCallback(run, { timeout: 1200 });
-                } else {
-                    setTimeout(run, 800);
+            const waitIdleThenRun = () => {
+                if (!isEnabled || !isPrewarmEnabled || prewarmStarted || activeIframe) return;
+                if (document.visibilityState && document.visibilityState !== 'visible') {
+                    const onVisible = () => {
+                        if (document.visibilityState === 'visible') {
+                            document.removeEventListener('visibilitychange', onVisible);
+                            waitIdleThenRun();
+                        }
+                    };
+                    document.addEventListener('visibilitychange', onVisible);
+                    return;
                 }
+                // 让路首屏 1.5 秒后再等浏览器空闲，悄悄预热纯播放器空壳（零视频流量、不抢首屏）
+                setTimeout(() => {
+                    if (!isEnabled || !isPrewarmEnabled || prewarmStarted || activeIframe) return;
+                    if (typeof window.requestIdleCallback === 'function') {
+                        window.requestIdleCallback(run, { timeout: 2000 });
+                    } else {
+                        run();
+                    }
+                }, 1500);
             };
-            if (document.readyState === 'loading') {
-                document.addEventListener('DOMContentLoaded', trigger, { once: true });
+            if (document.readyState === 'complete') {
+                waitIdleThenRun();
             } else {
-                trigger();
+                window.addEventListener('load', waitIdleThenRun, { once: true });
             }
         }
 
@@ -3049,6 +3094,7 @@
 
         function dispatchLoadToIframe(payload) {
             clearActivatePrewarmTimer();
+            pendingLoadAfterPrewarm = null;
             const urlWithReq = buildEmbedUrlWithReq(payload.embedUrl, payload.reqId);
             const targetKey = buildTargetKey(payload.vid, payload.p);
 
@@ -3061,6 +3107,18 @@
                     );
                     return;
                 } catch (e) {}
+            }
+
+            // 纯空壳预热正在进行且已跑满 1.5s：不中断重置，等外壳就绪瞬间接力 player.reload()，100% 复用已加载进度
+            if (
+                activeIframe &&
+                !isPrewarmReady &&
+                prewarmIsShellOnly &&
+                prewarmStartedAt &&
+                Date.now() - prewarmStartedAt >= 1500
+            ) {
+                pendingLoadAfterPrewarm = { payload, urlWithReq };
+                return;
             }
 
             // 悬停预热同一卡片后立刻点击（iframe 仍在加载途中）：不重置 src，无缝升级为前台播放
@@ -3087,6 +3145,7 @@
             }
 
             isPrewarmReady = false;
+            prewarmIsShellOnly = false;
             prewarmingTargetKey = '';
             if (activeIframe) {
                 activeIframe.src = urlWithReq;
@@ -3244,6 +3303,7 @@
             };
             clearLoadingTimers();
             clearActivatePrewarmTimer();
+            pendingLoadAfterPrewarm = null;
             currentReqId++;
             closeAnyOpenActionPopover();
             favListLoadingReqId = 0;
@@ -3592,7 +3652,20 @@
             if (!activeIframe || e.source !== activeIframe.contentWindow) return;
             if (e.data.type === 'BILI_MODAL_PREWARM_READY') {
                 isPrewarmReady = true;
+                prewarmIsShellOnly = false;
                 prewarmingTargetKey = '';
+                if (pendingLoadAfterPrewarm && pendingLoadAfterPrewarm.payload.reqId === currentReqId) {
+                    const pending = pendingLoadAfterPrewarm;
+                    pendingLoadAfterPrewarm = null;
+                    try {
+                        activeIframe.contentWindow.postMessage(
+                            Object.assign({ type: 'BILI_MODAL_LOAD_VIDEO' }, pending.payload, { embedUrl: pending.urlWithReq }),
+                            VIDEO_ORIGIN
+                        );
+                    } catch (err) {
+                        activeIframe.src = pending.urlWithReq;
+                    }
+                }
             } else if (e.data.type === 'BILI_MODAL_PRELOAD_READY') {
                 const k = buildTargetKey(e.data.rawVid || e.data.vid, e.data.p);
                 if (k) readyFirstFrameKey = k;
