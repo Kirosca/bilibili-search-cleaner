@@ -1058,6 +1058,10 @@
         const STORE_KEY_ENABLED = 'bili_demo_modal_player_enabled';
         const STORE_KEY_PREWARM = 'bili_demo_modal_prewarm';
         const STORE_KEY_EXPANDED = 'bili_demo_modal_expanded';
+        const STORE_KEY_WINDOW_SCALE = 'bili_demo_modal_scale';
+        const DEFAULT_WINDOW_SCALE = 82;
+        const MIN_WINDOW_SCALE = 50;
+        const MAX_WINDOW_SCALE = 96;
 
         // 跨 Tampermonkey 沙箱安全派发标准 CustomEvent（兼容 Chrome / Edge / Firefox Xray）
         function emitBridgeEvent(eventName, payload) {
@@ -1079,6 +1083,9 @@
         let isEnabled = GM_getValue(STORE_KEY_ENABLED, true);
         let isPrewarmEnabled = GM_getValue(STORE_KEY_PREWARM, false);
         let isExpanded = Boolean(GM_getValue(STORE_KEY_EXPANDED, false));
+        let windowScale = Number(GM_getValue(STORE_KEY_WINDOW_SCALE, DEFAULT_WINDOW_SCALE));
+        if (!Number.isFinite(windowScale)) windowScale = DEFAULT_WINDOW_SCALE;
+        windowScale = Math.min(MAX_WINDOW_SCALE, Math.max(MIN_WINDOW_SCALE, Math.round(windowScale)));
 
         const menuIds = [];
 
@@ -1274,8 +1281,9 @@
                     padding: 0;
                 }
                 #bili-modal-dialog {
-                    width: min(1220px, 92vw);
-                    height: min(750px, 88vh);
+                    --bili-modal-h: clamp(340px, calc(var(--bili-modal-scale, 82) * 1vh), 94vh);
+                    width: min(calc((var(--bili-modal-h) - 40px) * 16 / 9), calc(var(--bili-modal-scale, 82) * 1vw), 96vw);
+                    height: var(--bili-modal-h);
                     background: #141518;
                     border-radius: 12px;
                     overflow: hidden;
@@ -1284,6 +1292,9 @@
                     box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
                     border: 1px solid rgba(255, 255, 255, 0.12);
                     transition: width 0.2s ease, height 0.2s ease, border-radius 0.2s ease;
+                }
+                #bili-modal-dialog.is-resizing {
+                    transition: none !important;
                 }
                 #bili-modal-dialog.is-expanded {
                     width: 100%;
@@ -1471,6 +1482,37 @@
                     padding: 0 6px;
                     justify-content: center;
                     font-size: 12px;
+                }
+                .bili-modal-size-bar {
+                    display: flex;
+                    align-items: center;
+                    gap: 10px;
+                    border-top: 1px solid rgba(255, 255, 255, 0.1);
+                    padding-top: 8px;
+                }
+                .bili-modal-size-label {
+                    font-size: 12px;
+                    color: #9ba0aa;
+                    white-space: nowrap;
+                }
+                #bili-modal-size-slider {
+                    flex: 1;
+                    height: 4px;
+                    accent-color: #00aeec;
+                    cursor: pointer;
+                    margin: 0;
+                }
+                #bili-modal-size-val {
+                    min-width: 36px;
+                    text-align: right;
+                    font-size: 12px;
+                    font-variant-numeric: tabular-nums;
+                    color: #e3e5e7;
+                    cursor: pointer;
+                    user-select: none;
+                }
+                #bili-modal-size-val:hover {
+                    color: #4dc9ff;
                 }
                 #bili-modal-fav-popover,
                 #bili-modal-coin-popover {
@@ -1689,8 +1731,8 @@
                             <select id="bili-modal-part-select" title="快捷切换分P"></select>
                         </div>
                         <div class="bili-modal-actions">
-                            <button type="button" class="bili-modal-btn bili-modal-btn-icon" id="bili-modal-more-btn" title="互动（点赞 / 投币 / 收藏 / 稍后再看）">⋯</button>
-                            <button type="button" class="bili-modal-btn bili-modal-btn-icon" id="bili-modal-expand" title="切换大窗 / 默认尺寸">⛶</button>
+                            <button type="button" class="bili-modal-btn bili-modal-btn-icon" id="bili-modal-more-btn" title="更多（互动与窗口尺寸）">⋯</button>
+                            <button type="button" class="bili-modal-btn bili-modal-btn-icon" id="bili-modal-expand" title="切换铺满 / 自定义尺寸">⛶</button>
                             <button type="button" class="bili-modal-btn bili-modal-btn-icon bili-modal-btn-primary" id="bili-modal-open-origin" title="在新标签页打开完整详情页（含评论与简介）">↗</button>
                             <button type="button" class="bili-modal-btn bili-modal-btn-icon bili-modal-btn-close" id="bili-modal-close" title="关闭弹窗 (Esc)">✕</button>
                             <div id="bili-modal-actions-popover">
@@ -1702,6 +1744,11 @@
                                 </div>
                                 <div id="bili-modal-coin-popover"></div>
                                 <div id="bili-modal-fav-popover"></div>
+                                <div class="bili-modal-size-bar">
+                                    <span class="bili-modal-size-label">窗口尺寸</span>
+                                    <input type="range" id="bili-modal-size-slider" min="${MIN_WINDOW_SCALE}" max="${MAX_WINDOW_SCALE}" step="1" value="${windowScale}" title="拖动调节弹窗大小（双击复位默认 ${DEFAULT_WINDOW_SCALE}%）">
+                                    <span id="bili-modal-size-val" title="点击复位默认 ${DEFAULT_WINDOW_SCALE}%">${windowScale}%</span>
+                                </div>
                             </div>
                         </div>
                     </div>
@@ -1741,11 +1788,34 @@
             modalCoverBgEl = modalBackdrop.querySelector('#bili-modal-cover-bg');
             modalIframeWrap = modalBackdrop.querySelector('#bili-modal-iframe-wrap');
 
-            // 恢复记忆的大窗/默认尺寸状态
-            modalBackdrop.classList.toggle('is-expanded', isExpanded);
-            modalDialog.classList.toggle('is-expanded', isExpanded);
-            modalExpandBtn.textContent = isExpanded ? '🗗' : '⛶';
-            modalExpandBtn.title = isExpanded ? '还原默认尺寸' : '放大窗口';
+            const modalSizeSlider = modalBackdrop.querySelector('#bili-modal-size-slider');
+            const modalSizeValEl = modalBackdrop.querySelector('#bili-modal-size-val');
+            let resizeNotifyFallbackTimer = null;
+
+            function notifyIframeResize() {
+                if (activeIframe && activeIframe.contentWindow) {
+                    try {
+                        activeIframe.contentWindow.postMessage({ type: 'BILI_MODAL_RESIZE' }, VIDEO_ORIGIN);
+                    } catch (err) {}
+                }
+            }
+
+            function applyModalSizeState(triggerResizeNotify) {
+                modalDialog.style.setProperty('--bili-modal-scale', String(windowScale));
+                modalBackdrop.classList.toggle('is-expanded', isExpanded);
+                modalDialog.classList.toggle('is-expanded', isExpanded);
+                modalExpandBtn.textContent = isExpanded ? '🗗' : '⛶';
+                modalExpandBtn.title = isExpanded ? `还原窗口 (${windowScale}%)` : '铺满窗口';
+                if (modalSizeSlider) modalSizeSlider.value = String(windowScale);
+                if (modalSizeValEl) modalSizeValEl.textContent = isExpanded ? '铺满' : `${windowScale}%`;
+                if (triggerResizeNotify) {
+                    clearTimeout(resizeNotifyFallbackTimer);
+                    resizeNotifyFallbackTimer = setTimeout(notifyIframeResize, 240);
+                }
+            }
+
+            // 恢复记忆的窗口尺寸与铺满状态
+            applyModalSizeState(false);
 
             modalBackdrop.addEventListener('click', (e) => {
                 if (e.target === modalBackdrop) {
@@ -1802,21 +1872,88 @@
             modalExpandBtn.addEventListener('click', () => {
                 isExpanded = !isExpanded;
                 GM_setValue(STORE_KEY_EXPANDED, isExpanded);
-                modalBackdrop.classList.toggle('is-expanded', isExpanded);
-                modalDialog.classList.toggle('is-expanded', isExpanded);
-                modalExpandBtn.textContent = isExpanded ? '🗗' : '⛶';
-                modalExpandBtn.title = isExpanded ? '还原默认尺寸' : '放大窗口';
+                applyModalSizeState(true);
             });
+
+            function pinActionsPopoverDuringDrag() {
+                if (!modalActionsPopover || modalActionsPopover.dataset.pinned === '1') return;
+                const rect = modalActionsPopover.getBoundingClientRect();
+                if (!rect.width || !rect.height) return;
+                modalActionsPopover.style.position = 'fixed';
+                modalActionsPopover.style.left = `${rect.left}px`;
+                modalActionsPopover.style.top = `${rect.top}px`;
+                modalActionsPopover.style.right = 'auto';
+                modalActionsPopover.style.width = `${rect.width}px`;
+                modalActionsPopover.dataset.pinned = '1';
+            }
+
+            function unpinActionsPopover() {
+                if (!modalActionsPopover || modalActionsPopover.dataset.pinned !== '1') return;
+                modalActionsPopover.style.position = '';
+                modalActionsPopover.style.left = '';
+                modalActionsPopover.style.top = '';
+                modalActionsPopover.style.right = '';
+                modalActionsPopover.style.width = '';
+                delete modalActionsPopover.dataset.pinned;
+            }
+
+            if (modalSizeSlider) {
+                const finishSliderResize = () => {
+                    window.removeEventListener('pointerup', finishSliderResize);
+                    window.removeEventListener('pointercancel', finishSliderResize);
+                    unpinActionsPopover();
+                    modalDialog.classList.remove('is-resizing');
+                    GM_setValue(STORE_KEY_WINDOW_SCALE, windowScale);
+                    clearTimeout(resizeNotifyFallbackTimer);
+                    notifyIframeResize();
+                };
+                modalSizeSlider.addEventListener('pointerdown', () => {
+                    pinActionsPopoverDuringDrag();
+                    window.addEventListener('pointerup', finishSliderResize, { once: true });
+                    window.addEventListener('pointercancel', finishSliderResize, { once: true });
+                });
+                modalSizeSlider.addEventListener('input', () => {
+                    pinActionsPopoverDuringDrag();
+                    const nextVal = Number(modalSizeSlider.value);
+                    if (!Number.isFinite(nextVal)) return;
+                    windowScale = Math.min(MAX_WINDOW_SCALE, Math.max(MIN_WINDOW_SCALE, Math.round(nextVal)));
+                    if (isExpanded) {
+                        isExpanded = false;
+                        GM_setValue(STORE_KEY_EXPANDED, false);
+                    }
+                    modalDialog.classList.add('is-resizing');
+                    applyModalSizeState(false);
+                });
+                modalSizeSlider.addEventListener('change', finishSliderResize);
+                modalSizeSlider.addEventListener('dblclick', () => {
+                    unpinActionsPopover();
+                    windowScale = DEFAULT_WINDOW_SCALE;
+                    isExpanded = false;
+                    GM_setValue(STORE_KEY_WINDOW_SCALE, windowScale);
+                    GM_setValue(STORE_KEY_EXPANDED, false);
+                    modalDialog.classList.remove('is-resizing');
+                    applyModalSizeState(true);
+                });
+            }
+
+            if (modalSizeValEl) {
+                modalSizeValEl.addEventListener('click', () => {
+                    unpinActionsPopover();
+                    windowScale = DEFAULT_WINDOW_SCALE;
+                    isExpanded = false;
+                    GM_setValue(STORE_KEY_WINDOW_SCALE, windowScale);
+                    GM_setValue(STORE_KEY_EXPANDED, false);
+                    modalDialog.classList.remove('is-resizing');
+                    applyModalSizeState(true);
+                });
+            }
 
             // 缩放动画（0.2s width/height transition）结束后通知 iframe 重算播放器画布与弹幕轨道密度
             modalDialog.addEventListener('transitionend', (e) => {
                 if (e.target !== modalDialog) return;
                 if (e.propertyName !== 'width' && e.propertyName !== 'height') return;
-                if (activeIframe && activeIframe.contentWindow) {
-                    try {
-                        activeIframe.contentWindow.postMessage({ type: 'BILI_MODAL_RESIZE' }, VIDEO_ORIGIN);
-                    } catch (err) {}
-                }
+                clearTimeout(resizeNotifyFallbackTimer);
+                notifyIframeResize();
             });
 
             function buildOriginUrlWithProgress(baseUrl) {
@@ -1898,6 +2035,12 @@
             }
             if (modalActionsPopover && modalActionsPopover.classList.contains('is-open')) {
                 modalActionsPopover.classList.remove('is-open');
+                modalActionsPopover.style.position = '';
+                modalActionsPopover.style.left = '';
+                modalActionsPopover.style.top = '';
+                modalActionsPopover.style.right = '';
+                modalActionsPopover.style.width = '';
+                delete modalActionsPopover.dataset.pinned;
                 closed = true;
             }
             if (modalMoreBtn) modalMoreBtn.classList.remove('is-active');
