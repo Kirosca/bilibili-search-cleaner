@@ -2,7 +2,7 @@
 // @name         Bilibili 搜索页直接播放视频
 // @namespace    http://tampermonkey.net/
 // @version      1.0.0
-// @description  在 B 站搜索页左键点击视频卡片直接原地弹窗播放原版播放器（进页无感空壳预热 + 悬停首帧预载 + 按下抢跑 + player.reload 无刷切流、右下角 16:9 拖拽缩放、一键铺满、快捷分P、点赞/投币/收藏/稍后再看）；中键/Ctrl+点击仍新标签打开原页。
+// @description  在 B 站搜索页点击视频卡片直接弹窗播放、中键/Ctrl+点击仍新标签打开原页。
 // @author       Kirosca
 // @match        *://search.bilibili.com/*
 // @match        *://www.bilibili.com/video/*
