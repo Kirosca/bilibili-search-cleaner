@@ -1355,6 +1355,7 @@
         const STORE_KEY_PREWARM = 'bili_demo_modal_shell_prewarm_v2';
         const STORE_KEY_EXPANDED = 'bili_demo_modal_expanded';
         const STORE_KEY_WINDOW_SCALE = 'bili_demo_modal_scale';
+        const STORE_KEY_WINDOW_POS = 'bili_demo_modal_pos';
         const DEFAULT_WINDOW_SCALE = 80;
         const MIN_WINDOW_SCALE = 50;
         const MAX_WINDOW_SCALE = 92;
@@ -1382,6 +1383,13 @@
         let windowScale = Number(GM_getValue(STORE_KEY_WINDOW_SCALE, DEFAULT_WINDOW_SCALE));
         if (!Number.isFinite(windowScale)) windowScale = DEFAULT_WINDOW_SCALE;
         windowScale = Math.min(MAX_WINDOW_SCALE, Math.max(MIN_WINDOW_SCALE, Math.round(windowScale)));
+        let customWindowPos = null;
+        try {
+            const rawPos = GM_getValue(STORE_KEY_WINDOW_POS, null);
+            if (rawPos && Number.isFinite(Number(rawPos.x)) && Number.isFinite(Number(rawPos.y))) {
+                customWindowPos = { x: Math.round(Number(rawPos.x)), y: Math.round(Number(rawPos.y)) };
+            }
+        } catch (e) {}
 
         const menuIds = [];
 
@@ -1598,11 +1606,24 @@
                     contain: layout style;
                     transform-origin: center center;
                 }
-                #bili-modal-dialog.is-resizing {
+                #bili-modal-dialog.is-custom-pos:not(.is-expanded) {
+                    position: fixed;
+                    left: var(--bili-modal-x, 24px);
+                    top: var(--bili-modal-y, 24px);
+                    margin: 0;
+                }
+                #bili-modal-dialog.is-resizing,
+                #bili-modal-dialog.is-dragging {
                     user-select: none;
+                }
+                #bili-modal-dialog.is-resizing {
                     will-change: width, height;
                 }
-                #bili-modal-dialog.is-resizing #bili-modal-iframe-wrap {
+                #bili-modal-dialog.is-dragging {
+                    will-change: left, top;
+                }
+                #bili-modal-dialog.is-resizing #bili-modal-iframe-wrap,
+                #bili-modal-dialog.is-dragging #bili-modal-iframe-wrap {
                     pointer-events: none;
                 }
                 #bili-modal-dialog.is-expanded {
@@ -1677,9 +1698,16 @@
                     padding: 0 10px 0 14px;
                     gap: 10px;
                     user-select: none;
+                    cursor: grab;
                     position: relative;
                     z-index: 10;
                     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+                }
+                #bili-modal-dialog.is-expanded #bili-modal-header {
+                    cursor: default;
+                }
+                #bili-modal-dialog.is-dragging #bili-modal-header {
+                    cursor: grabbing;
                 }
                 .bili-modal-meta {
                     display: flex;
@@ -2101,6 +2129,7 @@
             modalCoverBgEl = modalBackdrop.querySelector('#bili-modal-cover-bg');
             modalIframeWrap = modalBackdrop.querySelector('#bili-modal-iframe-wrap');
 
+            const modalHeader = modalBackdrop.querySelector('#bili-modal-header');
             const modalResizeHandle = modalBackdrop.querySelector('#bili-modal-resize-handle');
             const modalResizeBadge = modalBackdrop.querySelector('#bili-modal-resize-badge');
             let resizeNotifyFallbackTimer = null;
@@ -2129,6 +2158,31 @@
                 modalDialog.style.willChange = '';
             }
 
+            function clampAndApplyWindowPos() {
+                if (!modalDialog) return;
+                if (isExpanded || !customWindowPos) {
+                    modalDialog.classList.remove('is-custom-pos');
+                    modalDialog.style.removeProperty('--bili-modal-x');
+                    modalDialog.style.removeProperty('--bili-modal-y');
+                    return;
+                }
+                modalDialog.classList.add('is-custom-pos');
+                const vw = window.innerWidth || 1280;
+                const vh = window.innerHeight || 720;
+                const rect = modalDialog.getBoundingClientRect();
+                const dw = rect.width > 0 ? rect.width : Math.min(vw * 0.92, ((vh * windowScale) / 100 - 40) * (16 / 9));
+                const dh = rect.height > 0 ? rect.height : (vh * windowScale) / 100;
+                const pad = 8;
+                const maxX = Math.max(pad, Math.round(vw - dw - pad));
+                const maxY = Math.max(pad, Math.round(vh - dh - pad));
+                const clampedX = Math.min(maxX, Math.max(pad, Math.round(customWindowPos.x)));
+                const clampedY = Math.min(maxY, Math.max(pad, Math.round(customWindowPos.y)));
+                customWindowPos.x = clampedX;
+                customWindowPos.y = clampedY;
+                modalDialog.style.setProperty('--bili-modal-x', `${clampedX}px`);
+                modalDialog.style.setProperty('--bili-modal-y', `${clampedY}px`);
+            }
+
             function applyModalSizeState(animateFlip) {
                 const shouldFlip = Boolean(animateFlip && modalBackdrop.open && !modalBackdrop.classList.contains('is-prewarming'));
                 const beforeRect = shouldFlip ? modalDialog.getBoundingClientRect() : null;
@@ -2137,6 +2191,7 @@
                 modalDialog.style.setProperty('--bili-modal-scale', String(windowScale));
                 modalBackdrop.classList.toggle('is-expanded', isExpanded);
                 modalDialog.classList.toggle('is-expanded', isExpanded);
+                clampAndApplyWindowPos();
                 modalExpandBtn.textContent = isExpanded ? '🗗' : '⛶';
                 modalExpandBtn.title = isExpanded ? `还原窗口 (${Math.round(windowScale)}%)` : '铺满窗口';
                 if (modalResizeBadge) modalResizeBadge.textContent = `${Math.round(windowScale)}%`;
@@ -2146,16 +2201,18 @@
                     if (afterRect.width > 0 && afterRect.height > 0) {
                         const sx = beforeRect.width / afterRect.width;
                         const sy = beforeRect.height / afterRect.height;
-                        if (Math.abs(sx - 1) > 0.005 || Math.abs(sy - 1) > 0.005) {
+                        const dx = beforeRect.left + beforeRect.width / 2 - (afterRect.left + afterRect.width / 2);
+                        const dy = beforeRect.top + beforeRect.height / 2 - (afterRect.top + afterRect.height / 2);
+                        if (Math.abs(sx - 1) > 0.005 || Math.abs(sy - 1) > 0.005 || Math.abs(dx) > 1 || Math.abs(dy) > 1) {
                             modalDialog.style.willChange = 'transform';
                             modalDialog.style.transition = 'none';
-                            modalDialog.style.transform = `scale(${sx}, ${sy})`;
-                            // 强制提交首帧倒置变换，下一帧纯 GPU 合成过渡到目标尺寸（iframe 零重复回流）
+                            modalDialog.style.transform = `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})`;
+                            // 强制提交首帧倒置变换，下一帧纯 GPU 合成过渡到目标尺寸与位置（iframe 零重复回流）
                             void modalDialog.offsetWidth;
                             flipAnimRaf = requestAnimationFrame(() => {
                                 flipAnimRaf = 0;
                                 modalDialog.style.transition = 'transform 0.22s cubic-bezier(0.22, 1, 0.36, 1)';
-                                modalDialog.style.transform = 'scale(1, 1)';
+                                modalDialog.style.transform = 'translate(0px, 0px) scale(1, 1)';
                                 flipAnimEndTimer = setTimeout(() => {
                                     clearFlipAnimation();
                                     notifyIframeResize();
@@ -2169,8 +2226,18 @@
                 }
             }
 
-            // 恢复记忆的窗口尺寸与铺满状态
+            // 恢复记忆的窗口尺寸、位置与铺满状态
             applyModalSizeState(false);
+
+            window.addEventListener(
+                'resize',
+                () => {
+                    if (customWindowPos && !isExpanded && modalBackdrop && modalBackdrop.open) {
+                        clampAndApplyWindowPos();
+                    }
+                },
+                { passive: true }
+            );
 
             modalBackdrop.addEventListener('click', (e) => {
                 if (e.target === modalBackdrop) {
@@ -2230,6 +2297,107 @@
                 applyModalSizeState(true);
             });
 
+            // 顶栏空白处与标题区自由拖拽移动窗口（双击顶栏空白处复位默认居中，自动记忆坐标并防越界）
+            if (modalHeader) {
+                let movePointerId = null;
+                let moveStartClientX = 0;
+                let moveStartClientY = 0;
+                let moveOriginLeft = 0;
+                let moveOriginTop = 0;
+                let moveDialogW = 0;
+                let moveDialogH = 0;
+                let moveMoved = false;
+                let moveRaf = 0;
+                let moveNextX = 0;
+                let moveNextY = 0;
+
+                const isInteractiveHeaderTarget = (el) =>
+                    Boolean(el && el.closest && el.closest('a, button, select, input, #bili-modal-actions-popover'));
+
+                const flushHeaderMove = () => {
+                    moveRaf = 0;
+                    if (movePointerId === null || !moveMoved) return;
+                    const vw = window.innerWidth || 1280;
+                    const vh = window.innerHeight || 720;
+                    const pad = 8;
+                    const maxX = Math.max(pad, Math.round(vw - moveDialogW - pad));
+                    const maxY = Math.max(pad, Math.round(vh - moveDialogH - pad));
+                    const x = Math.min(maxX, Math.max(pad, Math.round(moveNextX)));
+                    const y = Math.min(maxY, Math.max(pad, Math.round(moveNextY)));
+                    customWindowPos = { x, y };
+                    modalDialog.classList.add('is-custom-pos');
+                    modalDialog.style.setProperty('--bili-modal-x', `${x}px`);
+                    modalDialog.style.setProperty('--bili-modal-y', `${y}px`);
+                };
+
+                const onHeaderPointerMove = (e) => {
+                    if (movePointerId === null || e.pointerId !== movePointerId) return;
+                    const dx = e.clientX - moveStartClientX;
+                    const dy = e.clientY - moveStartClientY;
+                    if (!moveMoved) {
+                        if (Math.hypot(dx, dy) < 3) return;
+                        moveMoved = true;
+                        clearFlipAnimation();
+                        modalDialog.classList.add('is-dragging');
+                    }
+                    moveNextX = moveOriginLeft + dx;
+                    moveNextY = moveOriginTop + dy;
+                    if (!moveRaf) {
+                        moveRaf = requestAnimationFrame(flushHeaderMove);
+                    }
+                };
+
+                const finishHeaderMove = (e) => {
+                    if (movePointerId === null) return;
+                    if (e && e.pointerId !== undefined && e.pointerId !== movePointerId) return;
+                    if (moveRaf) {
+                        cancelAnimationFrame(moveRaf);
+                        moveRaf = 0;
+                    }
+                    try {
+                        if (modalHeader.hasPointerCapture(movePointerId)) {
+                            modalHeader.releasePointerCapture(movePointerId);
+                        }
+                    } catch (err) {}
+                    const didMove = moveMoved;
+                    movePointerId = null;
+                    moveMoved = false;
+                    window.removeEventListener('pointermove', onHeaderPointerMove);
+                    window.removeEventListener('pointerup', finishHeaderMove);
+                    window.removeEventListener('pointercancel', finishHeaderMove);
+                    modalDialog.classList.remove('is-dragging');
+                    if (didMove && customWindowPos) {
+                        GM_setValue(STORE_KEY_WINDOW_POS, customWindowPos);
+                    }
+                };
+
+                modalHeader.addEventListener('pointerdown', (e) => {
+                    if (e.button !== 0 || isExpanded || isInteractiveHeaderTarget(e.target)) return;
+                    const rect = modalDialog.getBoundingClientRect();
+                    movePointerId = e.pointerId;
+                    moveStartClientX = e.clientX;
+                    moveStartClientY = e.clientY;
+                    moveOriginLeft = rect.left;
+                    moveOriginTop = rect.top;
+                    moveDialogW = rect.width;
+                    moveDialogH = rect.height;
+                    moveMoved = false;
+                    try {
+                        modalHeader.setPointerCapture(e.pointerId);
+                    } catch (err) {}
+                    window.addEventListener('pointermove', onHeaderPointerMove);
+                    window.addEventListener('pointerup', finishHeaderMove);
+                    window.addEventListener('pointercancel', finishHeaderMove);
+                });
+
+                modalHeader.addEventListener('dblclick', (e) => {
+                    if (isExpanded || isInteractiveHeaderTarget(e.target) || !customWindowPos) return;
+                    customWindowPos = null;
+                    GM_setValue(STORE_KEY_WINDOW_POS, null);
+                    applyModalSizeState(true);
+                });
+            }
+
             if (modalResizeHandle) {
                 let activePointerId = null;
                 let cornerOffsetX = 0;
@@ -2245,8 +2413,12 @@
                     const vh = window.innerHeight || 1;
                     const targetRight = pendingClientX + cornerOffsetX;
                     const targetBottom = pendingClientY + cornerOffsetY;
-                    const desiredW = Math.max(480, (targetRight - vw / 2) * 2);
-                    const desiredH = Math.max(340, (targetBottom - vh / 2) * 2);
+                    const desiredW = customWindowPos
+                        ? Math.max(480, targetRight - customWindowPos.x)
+                        : Math.max(480, (targetRight - vw / 2) * 2);
+                    const desiredH = customWindowPos
+                        ? Math.max(340, targetBottom - customWindowPos.y)
+                        : Math.max(340, (targetBottom - vh / 2) * 2);
                     const scaleFromH = (desiredH / vh) * 100;
                     const scaleFromW = (((desiredW * 9) / 16 + 40) / vh) * 100;
                     const rawScale = (scaleFromH + scaleFromW) / 2;
