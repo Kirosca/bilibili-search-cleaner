@@ -1095,12 +1095,8 @@
                 /\/x\/click-interface\/click\/web\/h5/i,
                 /\/x\/report\//i
             ];
-            // 纯空壳预热阶段额外拦截音视频流与弹幕列表，只热播放器 JS/引擎/网页全屏骨架，零视频流量消耗
-            const SHELL_ONLY_PATTERNS = [
-                /\/x\/player\/(wbi\/)?playurl/i,
-                /\/x\/v2\/dm\//i,
-                /\.bilivideo\.(cn|com)\//i
-            ];
+            // 纯空壳预热阶段额外拦截弹幕列表；不拦截 playurl，避免 bpx-player 因空流进入“加载遇到问题”错误态
+            const SHELL_ONLY_PATTERNS = [/\/x\/v2\/dm\//i];
 
             function shouldBlockUrl(rawUrl) {
                 if (!rawUrl) return false;
@@ -1543,7 +1539,7 @@
                     position: fixed;
                     inset: 0;
                     margin: 0;
-                    padding: 16px;
+                    padding: 12px 16px 44px;
                     border: none;
                     max-width: none;
                     max-height: none;
@@ -3082,6 +3078,11 @@
             modalLoadingEl.classList.add('is-error');
             if (modalLoadingTextEl) {
                 modalLoadingTextEl.textContent = message || '播放器加载超时或视频已失效，请前往原页查看';
+            }
+            if (activeIframe && activeIframe.contentWindow) {
+                try {
+                    activeIframe.contentWindow.postMessage({ type: 'BILI_MODAL_PAUSE' }, VIDEO_ORIGIN);
+                } catch (e) {}
             }
         }
 
