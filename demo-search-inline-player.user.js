@@ -167,6 +167,7 @@
         let preloadCheckTimer = null;
         let preloadFirstFrameCleanup = null;
         let activeLoadSwapTimer = null;
+        let unmuteFallbackTimer = null;
         let cachedPlayerContainer = null;
         let promotedPreloadReqId = 0;
         let promotedPreloadStartSec = 0;
@@ -183,6 +184,39 @@
                 clearInterval(activeLoadSwapTimer);
                 activeLoadSwapTimer = null;
             }
+            if (unmuteFallbackTimer) {
+                clearTimeout(unmuteFallbackTimer);
+                unmuteFallbackTimer = null;
+            }
+        }
+
+        function revealAudioNow(expectedToken) {
+            if (unmuteFallbackTimer) {
+                clearTimeout(unmuteFallbackTimer);
+                unmuteFallbackTimer = null;
+            }
+            if (expectedToken !== undefined && expectedToken !== activeGateToken) return;
+            if (isPrewarmMode || isPausedByModal) return;
+            isWaitingForReveal = false;
+            const video = document.querySelector('#bilibili-player video');
+            if (video) {
+                if (needRestoreMute) {
+                    video.muted = savedMutedBeforePause !== null ? savedMutedBeforePause : false;
+                    needRestoreMute = false;
+                    savedMutedBeforePause = null;
+                }
+                if (video.paused) {
+                    video.play().catch(() => {});
+                }
+            }
+        }
+
+        function scheduleFallbackUnmute(expectedToken) {
+            if (unmuteFallbackTimer) clearTimeout(unmuteFallbackTimer);
+            unmuteFallbackTimer = setTimeout(() => {
+                unmuteFallbackTimer = null;
+                revealAudioNow(expectedToken);
+            }, 120);
         }
 
         function clearActivePreload() {
@@ -522,17 +556,9 @@
                 requestAnimationFrame(() => {
                     requestAnimationFrame(() => {
                         if (myToken !== activeGateToken) return;
-                        isWaitingForReveal = false;
                         const video = document.querySelector('#bilibili-player video');
-                        if (video && !isPrewarmMode && !isPausedByModal) {
-                            if (needRestoreMute) {
-                                video.muted = savedMutedBeforePause !== null ? savedMutedBeforePause : false;
-                                needRestoreMute = false;
-                                savedMutedBeforePause = null;
-                            }
-                            if (video.paused) {
-                                video.play().catch(() => {});
-                            }
+                        if (video && !isPrewarmMode && !isPausedByModal && video.paused) {
+                            video.play().catch(() => {});
                         }
                         const rawTitle = (document.title || '').replace(/_哔哩哔哩_bilibili$/i, '').trim();
                         postToParent({
@@ -542,6 +568,8 @@
                             title: rawTitle,
                             vid: activeLoadedVid
                         });
+                        // 先由父页瞬间撤掉遮罩并回传 BILI_MODAL_UNMUTE 后再放声（120ms 兜底防卡静音）
+                        scheduleFallbackUnmute(myToken);
                     });
                 });
             }
@@ -740,14 +768,10 @@
                 }
                 const video = document.querySelector('#bilibili-player video');
                 const alreadyHasFrame = Boolean(video && video.readyState >= 2 && video.videoWidth > 0 && ensureWebFullscreen());
-                if (video) {
-                    isWaitingForReveal = false;
-                    video.muted = savedMutedBeforePause !== null ? savedMutedBeforePause : false;
-                    needRestoreMute = false;
-                    savedMutedBeforePause = null;
-                    video.play().catch(() => {});
-                }
                 if (alreadyHasFrame) {
+                    if (video && video.paused) {
+                        video.play().catch(() => {});
+                    }
                     const rawTitle = (document.title || '').replace(/_哔哩哔哩_bilibili$/i, '').trim();
                     postToParent({
                         type: 'BILI_MODAL_FRAME_READY',
@@ -756,7 +780,11 @@
                         title: rawTitle,
                         vid: activeLoadedVid
                     });
+                    scheduleFallbackUnmute(switchToken);
                     return;
+                }
+                if (video && video.paused) {
+                    video.play().catch(() => {});
                 }
                 waitForStableFrame(reqId, true);
                 return;
@@ -1029,6 +1057,8 @@
                 handleActivatePrewarm(e.data);
             } else if (e.data.type === 'BILI_MODAL_RESIZE') {
                 handleResizeModal();
+            } else if (e.data.type === 'BILI_MODAL_UNMUTE') {
+                revealAudioNow();
             } else if (e.data.type === 'BILI_MODAL_PAUSE') {
                 handlePauseModal();
             }
@@ -1891,13 +1921,11 @@
                     overflow: hidden;
                     opacity: 1;
                     visibility: visible;
-                    transition: opacity 0.16s ease, visibility 0s linear 0s;
                 }
                 #bili-modal-loading.is-hidden {
                     opacity: 0;
                     visibility: hidden;
                     pointer-events: none;
-                    transition: opacity 0.16s ease, visibility 0s linear 0.16s;
                 }
                 #bili-modal-cover-bg {
                     position: absolute;
@@ -3677,6 +3705,14 @@
                         modalLoadingEl.classList.remove('is-error', 'is-slow');
                         modalLoadingEl.classList.add('is-hidden');
                     }
+                    // 等撤遮罩这一帧提交后再通知 iframe 取消静音，确保画面先露出来再出声
+                    requestAnimationFrame(() => {
+                        if (activeIframe && activeIframe.contentWindow && e.data.reqId === currentReqId) {
+                            try {
+                                activeIframe.contentWindow.postMessage({ type: 'BILI_MODAL_UNMUTE', reqId: e.data.reqId }, VIDEO_ORIGIN);
+                            } catch (err) {}
+                        }
+                    });
                     if (e.data.title && modalTitleEl && (!modalTitleEl.textContent || modalTitleEl.textContent.startsWith('http'))) {
                         modalTitleEl.textContent = e.data.title;
                         modalTitleEl.title = e.data.title;
