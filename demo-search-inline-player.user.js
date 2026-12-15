@@ -1036,6 +1036,22 @@
             }
         });
 
+        // 捕获阶段阻止 iframe 内滚轮穿透滚动底层搜索页（不调用 stopPropagation，不影响播放器自身滚轮功能）
+        window.addEventListener(
+            'wheel',
+            (e) => {
+                if (
+                    e.target &&
+                    e.target.closest &&
+                    e.target.closest('.bui-select-list-wrap, .bpx-player-ctrl-subtitle-menu, .bpx-player-ctrl-quality-menu')
+                ) {
+                    return;
+                }
+                e.preventDefault();
+            },
+            { passive: false, capture: true }
+        );
+
         window.addEventListener(
             'keydown',
             (e) => {
@@ -1219,6 +1235,7 @@
                     width: 100vw !important;
                     height: 100vh !important;
                     overflow: hidden !important;
+                    overscroll-behavior: none !important;
                     background: #000 !important;
                     min-width: 0 !important;
                 }
