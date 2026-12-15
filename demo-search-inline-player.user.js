@@ -1507,6 +1507,12 @@
             const style = document.createElement('style');
             style.id = 'bili-modal-search-style';
             style.textContent = `
+                /* 弹窗打开期间冻结背后搜索页所有 CSS 动画与过渡，避免弄脏底层纹理触发全屏 backdrop-filter 每帧重绘 */
+                html.bili-modal-open body > :not(#bili-modal-backdrop):not(#bili-modal-toast),
+                html.bili-modal-open body > :not(#bili-modal-backdrop):not(#bili-modal-toast) * {
+                    animation-play-state: paused !important;
+                    transition: none !important;
+                }
                 dialog#bili-modal-backdrop {
                     position: fixed;
                     inset: 0;
@@ -3258,6 +3264,7 @@
                 savedScrollY = window.scrollY || document.documentElement.scrollTop || 0;
                 modalBackdrop.classList.remove('is-prewarming');
                 modalBackdrop.showModal();
+                document.documentElement.classList.add('bili-modal-open');
                 // 防止浏览器因 dialog 自动聚焦导致页面滚动回顶
                 if ((window.scrollY || 0) !== savedScrollY) {
                     window.scrollTo(savedScrollX, savedScrollY);
@@ -3326,6 +3333,7 @@
             syncToastContainer(false);
             modalBackdrop.close();
             modalBackdrop.classList.add('is-prewarming');
+            document.documentElement.classList.remove('bili-modal-open');
             if ((window.scrollY || 0) !== savedScrollY) {
                 window.scrollTo(savedScrollX, savedScrollY);
             }
