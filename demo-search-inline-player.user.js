@@ -1555,10 +1555,16 @@
                     pointer-events: auto;
                 }
                 dialog#bili-modal-backdrop::backdrop {
-                    background: rgba(0, 0, 0, 0.82);
+                    background: rgba(12, 13, 16, 0.72);
+                    backdrop-filter: blur(32px) saturate(35%);
+                    -webkit-backdrop-filter: blur(32px) saturate(35%);
                 }
                 dialog#bili-modal-backdrop.is-expanded {
                     padding: 0;
+                }
+                dialog#bili-modal-backdrop.is-expanded::backdrop {
+                    backdrop-filter: none;
+                    -webkit-backdrop-filter: none;
                 }
                 #bili-modal-dialog {
                     --bili-modal-h: clamp(340px, calc(var(--bili-modal-scale, 80) * 1vh), 92vh);
