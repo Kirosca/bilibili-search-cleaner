@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         Bilibili 搜索页弹窗原版播放器 Demo (方案A)
+// @name         Bilibili 搜索页直接播放视频
 // @namespace    http://tampermonkey.net/
-// @version      0.4.0
-// @description  在 B 站搜索页左键点击视频卡片直接原地弹窗播放（常驻保活 iframe + 悬停意图预热 + player.reload 无刷新切流、快捷分P、一键点赞/投币/收藏/稍后再看、标准事件总线解耦）；中键/Ctrl+点击仍新标签打开原页。
+// @version      1.0.0
+// @description  在 B 站搜索页左键点击视频卡片直接原地弹窗播放原版播放器（进页无感空壳预热 + 悬停首帧预载 + 按下抢跑 + player.reload 无刷切流、右下角 16:9 拖拽缩放、一键铺满、快捷分P、点赞/投币/收藏/稍后再看）；中键/Ctrl+点击仍新标签打开原页。
 // @author       Kirosca
 // @match        *://search.bilibili.com/*
 // @match        *://www.bilibili.com/video/*
@@ -20,7 +20,7 @@
     'use strict';
 
     /**
-     * 【架构与松耦合事件总线协议 (v0.4.0)】
+     * 【架构与松耦合事件总线协议 (v1.0.0)】
      * 1. 双端隔离：
      *    - 搜索页顶层（search.bilibili.com）：原生 <dialog> Top Layer 弹窗、左键拦截、悬停 280ms 意图预热、顶栏轻信息与三连互动。
      *    - 视频页内层（www.bilibili.com/video/*）：仅在非顶层且带 ?bili_modal_player=1 时激活，拦截无关请求、网页全屏分层撤遮罩、player.reload 热切流。
@@ -3804,7 +3804,7 @@
 
         try {
             hostWin.__BILI_INLINE_PLAYER__ = Object.freeze({
-                version: '0.4.0',
+                version: '1.0.0',
                 events: Object.assign({}, INLINE_PLAYER_EVENTS)
             });
         } catch (e) {}
