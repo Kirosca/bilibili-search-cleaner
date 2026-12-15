@@ -8,8 +8,6 @@
 // @match        *://www.bilibili.com/video/*
 // @icon         https://www.bilibili.com/favicon.ico
 // @run-at       document-start
-// @grant        GM_registerMenuCommand
-// @grant        GM_unregisterMenuCommand
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        unsafeWindow
@@ -1347,8 +1345,6 @@
     // -------------------------------------------------------------------------
     function initSearchModalMode() {
         const hostWin = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
-        const STORE_KEY_ENABLED = 'bili_demo_modal_player_enabled';
-        const STORE_KEY_PREWARM = 'bili_demo_modal_shell_prewarm_v2';
         const STORE_KEY_EXPANDED = 'bili_demo_modal_expanded';
         const STORE_KEY_WINDOW_SCALE = 'bili_demo_modal_scale';
         const DEFAULT_WINDOW_SCALE = 80;
@@ -1372,14 +1368,10 @@
             }
         }
 
-        let isEnabled = GM_getValue(STORE_KEY_ENABLED, true);
-        let isPrewarmEnabled = GM_getValue(STORE_KEY_PREWARM, true);
         let isExpanded = Boolean(GM_getValue(STORE_KEY_EXPANDED, false));
         let windowScale = Number(GM_getValue(STORE_KEY_WINDOW_SCALE, DEFAULT_WINDOW_SCALE));
         if (!Number.isFinite(windowScale)) windowScale = DEFAULT_WINDOW_SCALE;
         windowScale = Math.min(MAX_WINDOW_SCALE, Math.max(MIN_WINDOW_SCALE, Math.round(windowScale)));
-
-        const menuIds = [];
 
         let modalBackdrop = null;
         let modalDialog = null;
@@ -1479,56 +1471,6 @@
             faved: false,
             inToview: false
         };
-
-        function clearMenus() {
-            while (menuIds.length) {
-                try {
-                    GM_unregisterMenuCommand(menuIds.pop());
-                } catch (e) {}
-            }
-        }
-
-        function registerMenus() {
-            clearMenus();
-            menuIds.push(
-                GM_registerMenuCommand(
-                    isEnabled ? '🎬 弹窗原版播放：已开启（点击关闭）' : '🎬 弹窗原版播放：已关闭（点击开启）',
-                    () => {
-                        isEnabled = !isEnabled;
-                        GM_setValue(STORE_KEY_ENABLED, isEnabled);
-                        if (!isEnabled) {
-                            closeModal();
-                            destroyIframe();
-                        } else {
-                            if (isPrewarmEnabled) schedulePrewarm();
-                        }
-                        registerMenus();
-                        showToast(isEnabled ? '🎬 已开启弹窗原版播放（左键直接弹窗，中键/Ctrl+点击开原页）' : '🔗 已关闭弹窗播放，恢复默认体验');
-                    }
-                )
-            );
-
-            if (isEnabled) {
-                menuIds.push(
-                    GM_registerMenuCommand(
-                        isPrewarmEnabled
-                            ? '└─ ⚡ 进页无感预热播放器外壳：已开启（零视频流量）'
-                            : '└─ ⚡ 进页无感预热播放器外壳：已关闭',
-                        () => {
-                            isPrewarmEnabled = !isPrewarmEnabled;
-                            GM_setValue(STORE_KEY_PREWARM, isPrewarmEnabled);
-                            if (isPrewarmEnabled) schedulePrewarm();
-                            registerMenus();
-                            showToast(
-                                isPrewarmEnabled
-                                    ? '⚡ 已开启进页无感外壳预热（仅热播放器，不拉视频流）'
-                                    : '🧊 已关闭进页外壳预热，改为首次点击时创建播放器'
-                            );
-                        }
-                    )
-                );
-            }
-        }
 
         function injectSearchStyles() {
             if (document.getElementById('bili-modal-search-style')) return;
@@ -2981,7 +2923,7 @@
         }
 
         function startPrewarmWithParsed(parsed, shellOnly) {
-            if (!isEnabled || prewarmStarted || activeIframe || !document.body || !parsed) return false;
+            if (prewarmStarted || activeIframe || !document.body || !parsed) return false;
             stopPrewarmObserver();
             clearHoverPrewarmTimer();
             ensurePreconnectHints();
@@ -3017,7 +2959,7 @@
         }
 
         function startPrewarmIfPossible() {
-            if (!isEnabled || !isPrewarmEnabled || prewarmStarted || activeIframe || !document.body) return false;
+            if (prewarmStarted || activeIframe || !document.body) return false;
             if (document.visibilityState && document.visibilityState !== 'visible') return false;
             const first = findFirstVideoForPrewarm();
             if (!first) return false;
@@ -3025,7 +2967,7 @@
         }
 
         function schedulePrewarm() {
-            if (!isEnabled || !isPrewarmEnabled || prewarmStarted || activeIframe || prewarmObserver) return;
+            if (prewarmStarted || activeIframe || prewarmObserver) return;
             const run = () => {
                 if (startPrewarmIfPossible()) return;
                 if (prewarmObserver) return;
@@ -3038,7 +2980,7 @@
                 }
             };
             const waitIdleThenRun = () => {
-                if (!isEnabled || !isPrewarmEnabled || prewarmStarted || activeIframe) return;
+                if (prewarmStarted || activeIframe) return;
                 if (document.visibilityState && document.visibilityState !== 'visible') {
                     const onVisible = () => {
                         if (document.visibilityState === 'visible') {
@@ -3051,7 +2993,7 @@
                 }
                 // 避开搜索页最忙的前 400ms 后即并行启动纯播放器空壳预热（无需死等整页图片 load）
                 setTimeout(() => {
-                    if (!isEnabled || !isPrewarmEnabled || prewarmStarted || activeIframe) return;
+                    if (prewarmStarted || activeIframe) return;
                     run();
                 }, 400);
             };
@@ -3500,7 +3442,7 @@
         function sendBackgroundPreload(parsed, meta) {
             if (!parsed || !meta || !meta.aid || !meta.cid) return;
             if (meta.redirect_url && /\/(bangumi|cheese)\//i.test(meta.redirect_url)) return;
-            if (!isEnabled || !activeIframe || !isPrewarmReady || (modalBackdrop && modalBackdrop.open)) return;
+            if (!activeIframe || !isPrewarmReady || (modalBackdrop && modalBackdrop.open)) return;
             const targetPreloadKey = buildTargetKey(parsed.vid, parsed.p);
             if (readyFirstFrameKey && targetPreloadKey === readyFirstFrameKey) return;
             const targetPNum = Math.max(1, Number(parsed.p) || 1);
@@ -3534,7 +3476,6 @@
         document.addEventListener(
             'pointerover',
             (e) => {
-                if (!isEnabled) return;
                 if (modalBackdrop && modalBackdrop.open) return;
                 if (!e.target || !e.target.closest) return;
                 if (modalBackdrop && modalBackdrop.contains(e.target)) return;
@@ -3558,13 +3499,13 @@
                     ensurePreconnectHints();
                     hoverPrewarmTimer = setTimeout(() => {
                         hoverPrewarmTimer = null;
-                        if (!isEnabled || activeIframe || prewarmStarted) return;
+                        if (activeIframe || prewarmStarted) return;
                         startPrewarmWithParsed(parsed);
                     }, HOVER_INTENT_MS);
                 } else if (activeIframe && isPrewarmReady) {
                     hoverPrewarmTimer = setTimeout(async () => {
                         hoverPrewarmTimer = null;
-                        if (!isEnabled || !activeIframe || !isPrewarmReady || (modalBackdrop && modalBackdrop.open)) return;
+                        if (!activeIframe || !isPrewarmReady || (modalBackdrop && modalBackdrop.open)) return;
                         const meta = await prefetchVideoMeta(parsed.vid);
                         if (hoverCandidateCard !== card) return;
                         sendBackgroundPreload(parsed, meta);
@@ -3578,7 +3519,6 @@
         document.addEventListener(
             'pointerdown',
             (e) => {
-                if (!isEnabled) return;
                 if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
                 if (modalBackdrop && (modalBackdrop.open || modalBackdrop.contains(e.target))) return;
                 if (
@@ -3629,7 +3569,6 @@
         document.addEventListener(
             'click',
             (e) => {
-                if (!isEnabled) return;
                 if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
                 if (modalBackdrop && modalBackdrop.contains(e.target)) return;
                 if (
@@ -3833,7 +3772,6 @@
             });
         } catch (e) {}
 
-        registerMenus();
-        if (isPrewarmEnabled) schedulePrewarm();
+        schedulePrewarm();
     }
 })();
