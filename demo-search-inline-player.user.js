@@ -49,8 +49,6 @@
     const PREWARM_QUERY_VAL = '1';
     const SHELL_ONLY_QUERY_KEY = 'bili_modal_shell_only';
     const SHELL_ONLY_QUERY_VAL = '1';
-    const FULLPAGE_QUERY_KEY = 'bili_modal_fullpage';
-    const FULLPAGE_QUERY_VAL = '1';
     const REQ_QUERY_KEY = 'bili_modal_req';
     const SEARCH_ORIGIN = 'https://search.bilibili.com';
     const VIDEO_ORIGIN = 'https://www.bilibili.com';
@@ -69,7 +67,6 @@
         let isModalEmbed = false;
         let initialPrewarm = false;
         let initialShellOnly = false;
-        let initialFullPage = false;
         try {
             const params = new URLSearchParams(location.search);
             if (params.get(MODAL_QUERY_KEY) === MODAL_QUERY_VAL) {
@@ -78,14 +75,13 @@
             } else if (sessionStorage.getItem(SESSION_ACTIVE_KEY) === '1') {
                 isModalEmbed = true;
             }
-            initialFullPage = params.get(FULLPAGE_QUERY_KEY) === FULLPAGE_QUERY_VAL;
-            initialPrewarm = !initialFullPage && params.get(PREWARM_QUERY_KEY) === PREWARM_QUERY_VAL;
+            initialPrewarm = params.get(PREWARM_QUERY_KEY) === PREWARM_QUERY_VAL;
             initialShellOnly = initialPrewarm && params.get(SHELL_ONLY_QUERY_KEY) === SHELL_ONLY_QUERY_VAL;
         } catch (e) {}
 
         if (!isModalEmbed) return;
 
-        initPurePlayerMode(initialPrewarm, initialShellOnly, initialFullPage);
+        initPurePlayerMode(initialPrewarm, initialShellOnly);
         return;
     }
 
@@ -154,16 +150,10 @@
     // -------------------------------------------------------------------------
     // 视频页 iframe 内部：网络降载 + 预热防污染 + player.reload 切流 + 进度回传
     // -------------------------------------------------------------------------
-    function initPurePlayerMode(initialPrewarm, initialShellOnly, initialFullPage) {
+    function initPurePlayerMode(initialPrewarm, initialShellOnly) {
         const pageWin = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
         let isPrewarmMode = Boolean(initialPrewarm);
         let isShellOnlyPrewarm = Boolean(initialPrewarm && initialShellOnly);
-        let isFullPageMode = Boolean(initialFullPage);
-        const initialDocVid = isShellOnlyPrewarm ? '' : extractVidFromPath(location.pathname);
-        let initialDocContentBlocked = false;
-        let initialFullPageStartSec = isFullPageMode
-            ? Math.max(0, Math.floor(Number(new URLSearchParams(location.search).get('t') || '0') || 0))
-            : 0;
         let isPausedByModal = false;
         let isWaitingForReveal = !isPrewarmMode;
         let savedMutedBeforePause = null;
@@ -182,10 +172,6 @@
         let promotedPreloadReqId = 0;
         let promotedPreloadStartSec = 0;
         let promotedPreloadEmbedUrl = '';
-
-        if (isFullPageMode && document.documentElement) {
-            document.documentElement.classList.add('bili-modal-fullpage');
-        }
 
         function makeVideoKey(v, pVal) {
             const normV = String(v || '').toLowerCase();
@@ -350,11 +336,11 @@
             }
             observedScreenContainer = container;
             screenAttrObserver = new MutationObserver(() => {
-                if (isFullPageMode || document.fullscreenElement) return;
+                if (document.fullscreenElement) return;
                 const mode = container.getAttribute('data-screen');
                 if (mode && mode !== 'web' && mode !== 'full') {
                     requestAnimationFrame(() => {
-                        if (!isFullPageMode && !document.fullscreenElement) {
+                        if (!document.fullscreenElement) {
                             ensureWebFullscreen();
                         }
                     });
@@ -364,13 +350,11 @@
         }
 
         document.addEventListener('fullscreenchange', () => {
-            if (isFullPageMode) return;
             if (!document.fullscreenElement) {
                 requestAnimationFrame(() => {
-                    if (isFullPageMode) return;
                     ensureWebFullscreen();
                     setTimeout(() => {
-                        if (!isFullPageMode && !document.fullscreenElement) ensureWebFullscreen();
+                        if (!document.fullscreenElement) ensureWebFullscreen();
                     }, 80);
                 });
             }
@@ -391,16 +375,7 @@
             }
         }
 
-        function isFullPageDomReady() {
-            const video = document.querySelector('#bilibili-player video');
-            const ctrlEl = document.querySelector(
-                '#bilibili-player .bpx-player-control-wrap, #bilibili-player .bpx-player-sending-area'
-            );
-            return Boolean(video && ctrlEl);
-        }
-
         function ensureWebFullscreen() {
-            if (isFullPageMode) return false;
             if (!cachedPlayerContainer || !cachedPlayerContainer.isConnected) {
                 cachedPlayerContainer = document.querySelector('#bilibili-player .bpx-player-container');
             }
@@ -421,14 +396,7 @@
 
         function startWebScreenBootstrap() {
             if (tryEarlyInitialStateCheck()) return;
-            if (isFullPageMode) {
-                document.documentElement.classList.add('bili-modal-fullpage');
-                if (isFullPageDomReady()) {
-                    stopWebScreenWatcher();
-                    onBootstrapReady();
-                    return;
-                }
-            } else if (ensureWebFullscreen()) {
+            if (ensureWebFullscreen()) {
                 stopWebScreenWatcher();
                 onBootstrapReady();
                 return;
@@ -449,8 +417,7 @@
                 webScreenRaf = requestAnimationFrame(() => {
                     webScreenRaf = 0;
                     if (tryEarlyInitialStateCheck()) return;
-                    const ready = isFullPageMode ? isFullPageDomReady() : ensureWebFullscreen();
-                    if (ready) {
+                    if (ensureWebFullscreen()) {
                         stopWebScreenWatcher();
                         onBootstrapReady();
                     }
@@ -547,11 +514,6 @@
                     vid: activeLoadedVid
                 });
             } else {
-                if (isFullPageMode && initialFullPageStartSec > 0) {
-                    const secToSeek = initialFullPageStartSec;
-                    initialFullPageStartSec = 0;
-                    applyPendingStartTime(secToSeek);
-                }
                 if (!initialMetaDispatched && activeLoadedVid) {
                     initialMetaDispatched = true;
                     fetchVideoMeta(activeLoadedVid, activeLoadedP, activePendingReqId).catch((err) => {
@@ -614,17 +576,11 @@
 
             function checkReady() {
                 if (settled || myToken !== activeGateToken) return;
-                const webOk = isFullPageMode ? true : ensureWebFullscreen();
+                const webOk = ensureWebFullscreen();
                 const video = document.querySelector('#bilibili-player video');
                 const ctrlEl = document.querySelector(
                     '#bilibili-player .bpx-player-control-wrap, #bilibili-player .bpx-player-sending-area'
                 );
-
-                if (isFullPageMode && initialFullPageStartSec > 0 && video) {
-                    const secToSeek = initialFullPageStartSec;
-                    initialFullPageStartSec = 0;
-                    applyPendingStartTime(secToSeek);
-                }
 
                 if (video && !isPrewarmMode && !isPausedByModal) {
                     if (isWaitingForReveal) {
@@ -762,10 +718,6 @@
         }
 
         function handleLoadVideo({ vid, bvid, p, t, embedUrl, reqId, aid, cid, title }) {
-            // 切换视频时自动回到纯净播放器模式
-            if (isFullPageMode) {
-                setFullPageModeLocal(false, true, reqId);
-            }
             // 切换前先回传上一个视频的观看进度
             reportCurrentProgress(true);
             const startTimeSec = Math.max(0, Math.floor(Number(t) || 0));
@@ -924,9 +876,6 @@
         function handlePreloadVideo({ vid, bvid, p, aid, cid, title }) {
             if (!isPausedByModal && !isPrewarmMode) return;
             if (!vid || !aid || !cid) return;
-            if (isFullPageMode) {
-                setFullPageModeLocal(false, true, 0);
-            }
             const biliPlayer = pageWin.player;
             if (!biliPlayer || typeof biliPlayer.reload !== 'function') return;
 
@@ -1055,9 +1004,6 @@
             clearActivePreload();
             clearActiveLoadSwap();
             reportCurrentProgress(true);
-            if (isFullPageMode) {
-                setFullPageModeLocal(false, true, 0);
-            }
             if (!isPrewarmMode && savedMutedBeforePause === null) {
                 const video = document.querySelector('#bilibili-player video');
                 if (video) savedMutedBeforePause = Boolean(video.muted);
@@ -1101,89 +1047,6 @@
             } catch (e) {}
         }
 
-        function buildFullPageUrl(vid, bvid, p, tSec, reqId) {
-            const pathVid = bvid && /^BV/i.test(bvid) ? bvid : vid;
-            const u = new URL(`${VIDEO_ORIGIN}/video/${pathVid}/`);
-            const pNum = Math.max(1, Number(p) || 1);
-            if (pNum > 1) u.searchParams.set('p', String(pNum));
-            const sec = Math.max(0, Math.floor(Number(tSec) || 0));
-            if (sec > 0) u.searchParams.set('t', String(sec));
-            u.searchParams.set(MODAL_QUERY_KEY, MODAL_QUERY_VAL);
-            u.searchParams.set(FULLPAGE_QUERY_KEY, FULLPAGE_QUERY_VAL);
-            if (reqId) u.searchParams.set(REQ_QUERY_KEY, String(reqId));
-            return u.toString();
-        }
-
-        function setFullPageModeLocal(enable, silent, reqId) {
-            const nextEnable = Boolean(enable);
-            isFullPageMode = nextEnable;
-            const root = document.documentElement;
-            if (root) {
-                root.classList.toggle('bili-modal-fullpage', nextEnable);
-            }
-            if (nextEnable) {
-                const container =
-                    cachedPlayerContainer && cachedPlayerContainer.isConnected
-                        ? cachedPlayerContainer
-                        : document.querySelector('#bilibili-player .bpx-player-container');
-                if (container && container.getAttribute('data-screen') === 'web') {
-                    const webBtn = document.querySelector('#bilibili-player .bpx-player-ctrl-web');
-                    if (webBtn) webBtn.click();
-                }
-            } else {
-                ensureWebFullscreen();
-            }
-            try {
-                window.scrollTo(0, 0);
-            } catch (e) {}
-            handleResizeModal();
-            if (!silent) {
-                postToParent({
-                    type: 'BILI_MODAL_FULLPAGE_STATE',
-                    enabled: nextEnable,
-                    mode: 'instant',
-                    reqId: reqId || 0
-                });
-            }
-        }
-
-        function handleSetFullPage({ enable, vid, bvid, p, t, reqId }) {
-            if (!enable) {
-                setFullPageModeLocal(false, false, reqId);
-                return;
-            }
-            const targetVid = vid || activeLoadedVid || initialDocVid;
-            const canInstant = Boolean(
-                initialDocVid &&
-                    targetVid &&
-                    initialDocVid.toLowerCase() === String(targetVid).toLowerCase() &&
-                    !initialDocContentBlocked
-            );
-            if (canInstant) {
-                setFullPageModeLocal(true, false, reqId);
-                return;
-            }
-            if (!targetVid) {
-                setFullPageModeLocal(true, false, reqId);
-                return;
-            }
-            let curSec = Math.max(0, Math.floor(Number(t) || 0));
-            if (activeLoadedVid && activeLoadedVid.toLowerCase() === String(targetVid).toLowerCase()) {
-                const v = document.querySelector('#bilibili-player video');
-                if (v && Number.isFinite(v.currentTime) && v.currentTime > 0) {
-                    curSec = Math.floor(v.currentTime);
-                }
-            }
-            document.querySelectorAll('video').forEach(enforceSilentPause);
-            postToParent({
-                type: 'BILI_MODAL_FULLPAGE_STATE',
-                enabled: true,
-                mode: 'reloading',
-                reqId: reqId || 0
-            });
-            fallbackNavigate(buildFullPageUrl(targetVid, bvid, p, curSec, reqId));
-        }
-
         window.addEventListener('message', (e) => {
             if (e.origin !== SEARCH_ORIGIN || !e.data || typeof e.data !== 'object') return;
             if (e.data.type === 'BILI_MODAL_LOAD_VIDEO') {
@@ -1196,18 +1059,15 @@
                 handleResizeModal();
             } else if (e.data.type === 'BILI_MODAL_UNMUTE') {
                 revealAudioNow();
-            } else if (e.data.type === 'BILI_MODAL_SET_FULLPAGE') {
-                handleSetFullPage(e.data);
             } else if (e.data.type === 'BILI_MODAL_PAUSE') {
                 handlePauseModal();
             }
         });
 
-        // 捕获阶段阻止 iframe 内滚轮穿透滚动底层搜索页（完整页模式下放行自然滚动，由 overscroll-behavior: contain 隔离）
+        // 捕获阶段阻止 iframe 内滚轮穿透滚动底层搜索页（不调用 stopPropagation，不影响播放器自身滚轮功能）
         window.addEventListener(
             'wheel',
             (e) => {
-                if (isFullPageMode) return;
                 if (
                     e.target &&
                     e.target.closest &&
@@ -1240,8 +1100,16 @@
 
         function installNetworkBlocker() {
             const ALWAYS_BLOCK_PATTERNS = [
+                /\/x\/v2\/reply(\/|$|\?)/i,
+                /\/x\/web-interface\/archive\/related/i,
+                /\/x\/web-interface\/index\/top\/rcmd/i,
+                /\/x\/web-interface\/wbi\/index\/top\/feed/i,
+                /\/x\/web-interface\/archive\/(has\/like|coins|favoured)/i,
+                /\/x\/web-interface\/view\/conclusion\//i,
                 /\/x\/web-interface\/search\/default/i,
+                /\/x\/web-interface\/card(\?|$)/i,
                 /\/x\/player\/online\/total/i,
+                /\/x\/relation\/stat/i,
                 /\/x\/elec\//i,
                 /\/x\/msgfeed\//i,
                 /\/x\/polymer\/web-dynamic\/v1\/feed\/nav/i,
@@ -1249,17 +1117,6 @@
                 /data\.bilibili\.com/i,
                 /cm\.bilibili\.com/i,
                 /api\.live\.bilibili\.com/i
-            ];
-            // 内容接口在冷启动/悬停预热/完整页重载时放行（保证零刷新显示完整页），仅在进页空壳预热期拦截省流
-            const CONTENT_BLOCK_PATTERNS = [
-                /\/x\/v2\/reply(\/|$|\?)/i,
-                /\/x\/web-interface\/archive\/related/i,
-                /\/x\/web-interface\/index\/top\/rcmd/i,
-                /\/x\/web-interface\/wbi\/index\/top\/feed/i,
-                /\/x\/web-interface\/archive\/(has\/like|coins|favoured)/i,
-                /\/x\/web-interface\/view\/conclusion\//i,
-                /\/x\/web-interface\/card(\?|$)/i,
-                /\/x\/relation\/stat/i
             ];
             const PREWARM_ONLY_PATTERNS = [
                 /\/x\/click-interface\/web\/heartbeat/i,
@@ -1283,12 +1140,6 @@
                 if (isShellOnlyPrewarm) {
                     for (let i = 0; i < SHELL_ONLY_PATTERNS.length; i++) {
                         if (SHELL_ONLY_PATTERNS[i].test(urlStr)) return true;
-                    }
-                    for (let i = 0; i < CONTENT_BLOCK_PATTERNS.length; i++) {
-                        if (CONTENT_BLOCK_PATTERNS[i].test(urlStr)) {
-                            initialDocContentBlocked = true;
-                            return true;
-                        }
                     }
                 }
                 return false;
@@ -1402,15 +1253,35 @@
 
         function injectPurePlayerCss() {
             const css = `
-                /* 双模式共享：隐藏 B 站顶部导航栏（避免双顶栏）、页脚、广告与右侧浮窗 */
+                html, body {
+                    margin: 0 !important;
+                    padding: 0 !important;
+                    width: 100vw !important;
+                    height: 100vh !important;
+                    overflow: hidden !important;
+                    overscroll-behavior: none !important;
+                    background: #000 !important;
+                    min-width: 0 !important;
+                }
+
                 #biliMainHeader,
                 .bili-header,
                 .fixed-header,
+                .right-container,
+                .left-container-under-player,
+                #commentapp,
+                #comment,
+                .video-info-container,
+                .video-toolbar-container,
+                .video-desc-container,
+                .video-tag-container,
+                .arc_toolbar_report,
                 .fixed-sidenav-storage,
                 .palette-button-wrap,
                 .pop-live-small-mode,
                 .bili-mini-mask,
                 .ad-report,
+                .video-pod,
                 footer {
                     display: none !important;
                     visibility: hidden !important;
@@ -1427,40 +1298,12 @@
                     clip-path: inset(100%) !important;
                 }
 
-                /* 纯净播放器模式（默认） */
-                html:not(.bili-modal-fullpage),
-                html:not(.bili-modal-fullpage) body {
-                    margin: 0 !important;
-                    padding: 0 !important;
-                    width: 100vw !important;
-                    height: 100vh !important;
-                    overflow: hidden !important;
-                    overscroll-behavior: none !important;
-                    background: #000 !important;
-                    min-width: 0 !important;
-                }
-
-                html:not(.bili-modal-fullpage) .right-container,
-                html:not(.bili-modal-fullpage) .left-container-under-player,
-                html:not(.bili-modal-fullpage) #commentapp,
-                html:not(.bili-modal-fullpage) #comment,
-                html:not(.bili-modal-fullpage) .video-info-container,
-                html:not(.bili-modal-fullpage) .video-toolbar-container,
-                html:not(.bili-modal-fullpage) .video-desc-container,
-                html:not(.bili-modal-fullpage) .video-tag-container,
-                html:not(.bili-modal-fullpage) .arc_toolbar_report,
-                html:not(.bili-modal-fullpage) .video-pod {
-                    display: none !important;
-                    visibility: hidden !important;
-                    pointer-events: none !important;
-                }
-
-                html:not(.bili-modal-fullpage) #app,
-                html:not(.bili-modal-fullpage) #mirror-vdcon,
-                html:not(.bili-modal-fullpage) .video-container-v1,
-                html:not(.bili-modal-fullpage) .left-container,
-                html:not(.bili-modal-fullpage) #playerWrap,
-                html:not(.bili-modal-fullpage) .player-wrap {
+                #app,
+                #mirror-vdcon,
+                .video-container-v1,
+                .left-container,
+                #playerWrap,
+                .player-wrap {
                     margin: 0 !important;
                     padding: 0 !important;
                     width: 100vw !important;
@@ -1472,7 +1315,7 @@
                     background: #000 !important;
                 }
 
-                html:not(.bili-modal-fullpage) #bilibili-player {
+                #bilibili-player {
                     position: fixed !important;
                     inset: 0 !important;
                     width: 100vw !important;
@@ -1485,7 +1328,7 @@
                     background: #000 !important;
                 }
 
-                html:not(.bili-modal-fullpage) #bilibili-player .bpx-player-container {
+                #bilibili-player .bpx-player-container {
                     width: 100% !important;
                     height: 100% !important;
                     display: flex !important;
@@ -1493,7 +1336,7 @@
                     box-shadow: none !important;
                 }
 
-                html:not(.bili-modal-fullpage) #bilibili-player .bpx-player-primary-area {
+                #bilibili-player .bpx-player-primary-area {
                     flex: 1 1 auto !important;
                     min-height: 0 !important;
                     height: 100% !important;
@@ -1501,36 +1344,22 @@
                     flex-direction: column !important;
                 }
 
-                html:not(.bili-modal-fullpage) #bilibili-player .bpx-player-video-area {
+                #bilibili-player .bpx-player-video-area {
                     flex: 1 1 auto !important;
                     min-height: 0 !important;
                     height: auto !important;
                     position: relative !important;
                 }
 
-                html:not(.bili-modal-fullpage) #bilibili-player .bpx-player-sending-area,
-                html:not(.bili-modal-fullpage) #bilibili-player .bpx-player-ctrl-wide,
-                html:not(.bili-modal-fullpage) #bilibili-player .bpx-player-ctrl-web,
-                html:not(.bili-modal-fullpage) #bilibili-player .bpx-player-ending-related,
-                html:not(.bili-modal-fullpage) #bilibili-player .bpx-player-ending-related-item {
+                #bilibili-player .bpx-player-sending-area {
                     display: none !important;
                 }
 
-                /* 完整详情页模式（保留原页主体，隐藏顶栏/页脚/广告，自然滚动且不穿透父页） */
-                html.bili-modal-fullpage,
-                html.bili-modal-fullpage body {
-                    width: 100% !important;
-                    height: auto !important;
-                    min-height: 100vh !important;
-                    overflow-x: hidden !important;
-                    overflow-y: auto !important;
-                    overscroll-behavior: contain !important;
-                    background: var(--bg1, #fff) !important;
-                }
-
-                html.bili-modal-fullpage #mirror-vdcon,
-                html.bili-modal-fullpage .video-container-v1 {
-                    padding-top: 12px;
+                #bilibili-player .bpx-player-ctrl-wide,
+                #bilibili-player .bpx-player-ctrl-web,
+                #bilibili-player .bpx-player-ending-related,
+                #bilibili-player .bpx-player-ending-related-item {
+                    display: none !important;
                 }
             `;
 
@@ -1569,13 +1398,7 @@
             }
         }
 
-        const FULLPAGE_ICON_ENTER =
-            '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="7.2" height="5" rx="1"/><line x1="11.2" y1="3.5" x2="14" y2="3.5"/><line x1="11.2" y1="6.5" x2="14" y2="6.5"/><line x1="2" y1="10.2" x2="14" y2="10.2"/><line x1="2" y1="13" x2="10.5" y2="13"/></svg>';
-        const FULLPAGE_ICON_EXIT =
-            '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.8" y="3" width="12.4" height="10" rx="1.5"/><polygon points="6.6,5.8 10.6,8 6.6,10.2" fill="currentColor" stroke="none"/></svg>';
-
         let isExpanded = Boolean(GM_getValue(STORE_KEY_EXPANDED, false));
-        let isFullPageMode = false;
         let windowScale = Number(GM_getValue(STORE_KEY_WINDOW_SCALE, DEFAULT_WINDOW_SCALE));
         if (!Number.isFinite(windowScale)) windowScale = DEFAULT_WINDOW_SCALE;
         windowScale = Math.min(MAX_WINDOW_SCALE, Math.max(MIN_WINDOW_SCALE, Math.round(windowScale)));
@@ -1593,7 +1416,6 @@
         let modalFavBtn = null;
         let modalFavPopover = null;
         let modalToviewBtn = null;
-        let modalFullPageBtn = null;
         let modalOpenOriginBtn = null;
         let modalExpandBtn = null;
         let modalLoadingEl = null;
@@ -1728,12 +1550,10 @@
                     backdrop-filter: blur(32px) saturate(35%);
                     -webkit-backdrop-filter: blur(32px) saturate(35%);
                 }
-                dialog#bili-modal-backdrop.is-expanded,
-                dialog#bili-modal-backdrop.is-fullpage {
+                dialog#bili-modal-backdrop.is-expanded {
                     padding: 0;
                 }
-                dialog#bili-modal-backdrop.is-expanded::backdrop,
-                dialog#bili-modal-backdrop.is-fullpage::backdrop {
+                dialog#bili-modal-backdrop.is-expanded::backdrop {
                     backdrop-filter: none;
                     -webkit-backdrop-filter: none;
                 }
@@ -1759,30 +1579,15 @@
                 #bili-modal-dialog.is-resizing #bili-modal-iframe-wrap {
                     pointer-events: none;
                 }
-                #bili-modal-dialog.is-expanded,
-                #bili-modal-dialog.is-fullpage {
+                #bili-modal-dialog.is-expanded {
                     width: 100%;
                     height: 100%;
                     border-radius: 0;
                     border: none;
                 }
                 #bili-modal-dialog.is-expanded #bili-modal-header,
-                #bili-modal-dialog.is-fullpage #bili-modal-header,
-                #bili-modal-dialog.is-expanded #bili-modal-body,
-                #bili-modal-dialog.is-fullpage #bili-modal-body {
+                #bili-modal-dialog.is-expanded #bili-modal-body {
                     border-radius: 0;
-                }
-                #bili-modal-dialog.is-fullpage #bili-modal-expand {
-                    display: none;
-                }
-                #bili-modal-dialog.is-fullpage #bili-modal-body {
-                    background: #fff;
-                }
-                #bili-modal-fullpage svg {
-                    width: 15px;
-                    height: 15px;
-                    display: block;
-                    pointer-events: none;
                 }
                 #bili-modal-resize-handle {
                     position: absolute;
@@ -1812,8 +1617,7 @@
                 #bili-modal-dialog.is-resizing #bili-modal-resize-handle {
                     opacity: 1;
                 }
-                #bili-modal-dialog.is-expanded #bili-modal-resize-handle,
-                #bili-modal-dialog.is-fullpage #bili-modal-resize-handle {
+                #bili-modal-dialog.is-expanded #bili-modal-resize-handle {
                     display: none;
                 }
                 #bili-modal-resize-badge {
@@ -2217,7 +2021,6 @@
                         </div>
                         <div class="bili-modal-actions">
                             <button type="button" class="bili-modal-btn bili-modal-btn-icon" id="bili-modal-more-btn" title="互动（点赞 / 投币 / 收藏 / 稍后再看）">⋯</button>
-                            <button type="button" class="bili-modal-btn bili-modal-btn-icon" id="bili-modal-fullpage" title="显示全部内容（评论 / 简介 / 推荐）" aria-label="显示全部内容" aria-pressed="false">${FULLPAGE_ICON_ENTER}</button>
                             <button type="button" class="bili-modal-btn bili-modal-btn-icon" id="bili-modal-expand" title="切换铺满 / 自定义尺寸">⛶</button>
                             <button type="button" class="bili-modal-btn bili-modal-btn-icon bili-modal-btn-primary" id="bili-modal-open-origin" title="在新标签页打开完整详情页（含评论与简介）">↗</button>
                             <button type="button" class="bili-modal-btn bili-modal-btn-icon bili-modal-btn-close" id="bili-modal-close" title="关闭弹窗 (Esc)">✕</button>
@@ -2262,7 +2065,6 @@
             modalFavBtn = modalBackdrop.querySelector('#bili-modal-fav');
             modalFavPopover = modalBackdrop.querySelector('#bili-modal-fav-popover');
             modalToviewBtn = modalBackdrop.querySelector('#bili-modal-toview');
-            modalFullPageBtn = modalBackdrop.querySelector('#bili-modal-fullpage');
             modalOpenOriginBtn = modalBackdrop.querySelector('#bili-modal-open-origin');
             modalExpandBtn = modalBackdrop.querySelector('#bili-modal-expand');
             modalLoadingEl = modalBackdrop.querySelector('#bili-modal-loading');
@@ -2299,15 +2101,6 @@
                 modalDialog.style.willChange = '';
             }
 
-            function updateFullPageButtonUI() {
-                if (!modalFullPageBtn) return;
-                modalFullPageBtn.classList.toggle('is-active', isFullPageMode);
-                modalFullPageBtn.setAttribute('aria-pressed', isFullPageMode ? 'true' : 'false');
-                modalFullPageBtn.setAttribute('aria-label', isFullPageMode ? '返回纯净播放器' : '显示全部内容');
-                modalFullPageBtn.title = isFullPageMode ? '返回纯净播放器' : '显示全部内容（评论 / 简介 / 推荐）';
-                modalFullPageBtn.innerHTML = isFullPageMode ? FULLPAGE_ICON_EXIT : FULLPAGE_ICON_ENTER;
-            }
-
             function applyModalSizeState(animateFlip) {
                 const shouldFlip = Boolean(animateFlip && modalBackdrop.open && !modalBackdrop.classList.contains('is-prewarming'));
                 const beforeRect = shouldFlip ? modalDialog.getBoundingClientRect() : null;
@@ -2316,12 +2109,9 @@
                 modalDialog.style.setProperty('--bili-modal-scale', String(windowScale));
                 modalBackdrop.classList.toggle('is-expanded', isExpanded);
                 modalDialog.classList.toggle('is-expanded', isExpanded);
-                modalBackdrop.classList.toggle('is-fullpage', isFullPageMode);
-                modalDialog.classList.toggle('is-fullpage', isFullPageMode);
                 modalExpandBtn.textContent = isExpanded ? '🗗' : '⛶';
                 modalExpandBtn.title = isExpanded ? `还原窗口 (${Math.round(windowScale)}%)` : '铺满窗口';
                 if (modalResizeBadge) modalResizeBadge.textContent = `${Math.round(windowScale)}%`;
-                updateFullPageButtonUI();
 
                 if (shouldFlip && beforeRect && beforeRect.width > 0 && beforeRect.height > 0) {
                     const afterRect = modalDialog.getBoundingClientRect();
@@ -2350,9 +2140,6 @@
                     resizeNotifyFallbackTimer = setTimeout(notifyIframeResize, 60);
                 }
             }
-
-            // 挂到外层供 openModal / closeModal / 消息监听复用
-            modalBackdrop.__applySizeState = applyModalSizeState;
 
             // 恢复记忆的窗口尺寸与铺满状态
             applyModalSizeState(false);
@@ -2406,35 +2193,6 @@
                     modalMoreBtn.classList.add('is-active');
                 } else {
                     closeAnyOpenActionPopover();
-                }
-            });
-
-            modalFullPageBtn.addEventListener('click', () => {
-                const loadingBusy =
-                    modalLoadingEl &&
-                    (!modalLoadingEl.classList.contains('is-hidden') || modalLoadingEl.classList.contains('is-error'));
-                if (!activeIframe || !activeIframe.contentWindow || !isPrewarmReady || loadingBusy) {
-                    showToast('视频加载中，请稍候再试');
-                    return;
-                }
-                closeAnyOpenActionPopover();
-                const nextEnable = !isFullPageMode;
-                const reqId = ++currentReqId;
-                try {
-                    activeIframe.contentWindow.postMessage(
-                        {
-                            type: 'BILI_MODAL_SET_FULLPAGE',
-                            enable: nextEnable,
-                            vid: currentVideoCtx.vid,
-                            bvid: currentVideoCtx.bvid,
-                            p: currentVideoCtx.p > 1 ? String(currentVideoCtx.p) : '',
-                            t: currentVideoCtx.currentTime || 0,
-                            reqId
-                        },
-                        VIDEO_ORIGIN
-                    );
-                } catch (e) {
-                    showToast('切换失败，请稍后重试');
                 }
             });
 
@@ -2502,7 +2260,7 @@
                 };
 
                 modalResizeHandle.addEventListener('pointerdown', (e) => {
-                    if (e.button !== 0 || isExpanded || isFullPageMode) return;
+                    if (e.button !== 0 || isExpanded) return;
                     e.preventDefault();
                     e.stopPropagation();
                     clearFlipAnimation();
@@ -2569,10 +2327,6 @@
             modalPartSelect.addEventListener('change', () => {
                 const nextP = Number(modalPartSelect.value) || 1;
                 if (!currentVideoCtx.bvid || nextP === currentVideoCtx.p) return;
-                if (isFullPageMode) {
-                    isFullPageMode = false;
-                    applyModalSizeState(true);
-                }
                 const pageObj = currentVideoCtx.pages[nextP - 1];
                 currentVideoCtx.p = nextP;
                 currentVideoCtx.currentTime = 0;
@@ -3306,10 +3060,6 @@
                     activeIframe.contentWindow.postMessage({ type: 'BILI_MODAL_PAUSE' }, VIDEO_ORIGIN);
                 } catch (e) {}
             }
-            if (isFullPageMode) {
-                isFullPageMode = false;
-                if (modalBackdrop && modalBackdrop.__applySizeState) modalBackdrop.__applySizeState(false);
-            }
         }
 
         function showLoadingOverlay(reqId, isHotSwitch) {
@@ -3430,10 +3180,6 @@
             stopPrewarmObserver();
             pauseSearchPagePreviews();
             closeAnyOpenActionPopover();
-            if (isFullPageMode) {
-                isFullPageMode = false;
-                if (modalBackdrop.__applySizeState) modalBackdrop.__applySizeState(false);
-            }
             favListLoadingReqId = 0;
             if (modalLikeBtn) modalLikeBtn.disabled = false;
             if (modalToviewBtn) modalToviewBtn.disabled = false;
@@ -3582,10 +3328,6 @@
                 try {
                     activeIframe.contentWindow.postMessage({ type: 'BILI_MODAL_PAUSE' }, VIDEO_ORIGIN);
                 } catch (e) {}
-            }
-            if (isFullPageMode) {
-                isFullPageMode = false;
-                if (modalBackdrop && modalBackdrop.__applySizeState) modalBackdrop.__applySizeState(false);
             }
 
             syncToastContainer(false);
@@ -3942,19 +3684,6 @@
             } else if (e.data.type === 'BILI_MODAL_PREWARM_ACTIVATED') {
                 clearActivatePrewarmTimer();
                 prewarmingTargetKey = '';
-            } else if (e.data.type === 'BILI_MODAL_FULLPAGE_STATE') {
-                if (e.data.reqId && e.data.reqId === currentReqId) {
-                    isFullPageMode = Boolean(e.data.enabled);
-                    if (modalBackdrop && modalBackdrop.__applySizeState) {
-                        modalBackdrop.__applySizeState(e.data.mode === 'instant');
-                    }
-                    if (e.data.mode === 'reloading') {
-                        showLoadingOverlay(e.data.reqId, false);
-                        if (modalLoadingTextEl) {
-                            modalLoadingTextEl.textContent = '正在加载完整详情页...';
-                        }
-                    }
-                }
             } else if (e.data.type === 'BILI_MODAL_NAVIGATING') {
                 isPrewarmReady = false;
                 prewarmingTargetKey = '';
